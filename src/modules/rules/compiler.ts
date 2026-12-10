@@ -220,15 +220,16 @@ class Parser {
   }
 
   private windowedPhrase(): Condition | null {
-    for (const { words, names, stem } of windowed) {
+    for (const { words, names, stem, inclusive } of windowed) {
       const start = this.at;
       const match = this.take(`(?:the )?${words} ${WINDOW}${INCLUDING}`);
       if (!match) continue;
       const window = Number(match.groups?.['window']);
-      const name = names[window] ?? `${stem}_${String(window)}m`;
-      // Only f.out_sum_30m_inc differs from its twin by counting the current event.
-      const including = match.groups?.['inc'] && name === 'f.out_sum_30m';
-      const condition = this.predicate(including ? 'f.out_sum_30m_inc' : name);
+      // "counting this one" must name a feature that does; otherwise refuse, never drop it.
+      const name = match.groups?.['inc']
+        ? inclusive?.[window]
+        : (names[window] ?? `${stem}_${String(window)}m`);
+      const condition = name === undefined ? null : this.predicate(name);
       if (condition) return condition;
       this.at = start;
     }

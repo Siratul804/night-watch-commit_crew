@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { Pool, PoolClient } from 'pg';
 import { withTransaction } from '../../db/transaction.js';
-import { hasKnownAccounts, processMoneyEvent } from '../bank/bank.service.js';
+import { processMoneyEvent } from '../bank/bank.service.js';
 import type { EvaluateRules } from '../bank/rule-evaluator.js';
 import { applyVerdict } from '../bank/verdict.service.js';
 import { parseEvent } from '../events/validate.js';
@@ -11,6 +11,7 @@ import {
   type SessionEvent,
   type SessionStart,
 } from '../events/schemas.js';
+import { inTurn, isArriving, whileArriving } from './admission.js';
 import type { CompileRuleset } from './ruleset.js';
 import * as sequence from './sequence.repository.js';
 import { announceChange, waitForChange } from './wakeup.js';
@@ -121,12 +122,19 @@ async function drain(client: PoolClient, engine: Engine, sessionId: string): Pro
       throw new Error(`Buffered event ${String(session.nextSeq)} is not valid`);
     }
     const response = await applyEvent(client, engine, session, parsed.event);
-    await repository.insertEvent(client, parsed.event, payload, response);
-    await sequence.advance(client, sessionId, session.nextSeq);
+    await sequence.complete(client, parsed.event, payload, response);
     processed = true;
   }
   await sequence.updateGapTimer(client, sessionId);
   return processed;
+}
+
+/** The accounts a money event moves money on. */
+function accountsOf(event: SessionEvent): string[] {
+  if (!isMoneyEvent(event)) return [];
+  return event.type === 'TRANSFER' && event.rail === 'INTERNAL'
+    ? [event.account_id, event.counterparty.account_id]
+    : [event.account_id];
 }
 
 /** Takes in one delivery. Undefined means it is buffered, waiting for an earlier seq. */
@@ -138,31 +146,31 @@ function admit(
   onProgress: () => void,
 ): Promise<StoredResponse | undefined> {
   const { session_id: sessionId, seq } = event;
+  const accountIds = accountsOf(event);
 
   return withTransaction(pool, async (client) => {
-    if (!(await repository.lockSession(client, sessionId))) return error(400, 'UNKNOWN_SESSION');
-    // A 400: checked before anything is stored, so the event does not take its seq.
-    if (isMoneyEvent(event) && !(await hasKnownAccounts(client, event))) {
-      return error(400, 'UNKNOWN_ACCOUNT');
-    }
-
-    // Settle an overdue gap first, so a late copy cannot slip back into it.
-    await sequence.skipGap(client, sessionId, false);
-    if (await drain(client, engine, sessionId)) onProgress();
-
-    const previous = await previousResponse(client, event, payload);
-    if (previous) return previous;
     const session = await repository.lockSession(client, sessionId);
-    if (!session || seq < session.nextSeq) return error(409, 'STALE_SEQ');
+    if (!session) return error(400, 'UNKNOWN_SESSION');
+    const slot = await sequence.inspectSlot(client, sessionId, seq, accountIds);
+    // A 400: checked before anything is stored, so the event does not take its seq.
+    if (slot.knownAccounts < accountIds.length) return error(400, 'UNKNOWN_ACCOUNT');
 
-    const buffered = await sequence.findBuffered(client, sessionId, seq);
-    if (buffered) {
-      if (!sameEvent(buffered, payload)) return mismatch();
-    } else {
-      await sequence.insertBuffered(client, sessionId, seq, payload);
-      if (await drain(client, engine, sessionId)) onProgress();
+    if (slot.stored) {
+      return sameEvent(slot.stored.payload, payload) ? slot.stored.response : mismatch();
     }
-    return previousResponse(client, event, payload);
+    if (seq < session.nextSeq) return error(409, 'STALE_SEQ');
+    if (slot.buffered) return sameEvent(slot.buffered, payload) ? undefined : mismatch();
+    if (seq > session.nextSeq) {
+      await sequence.insertBuffered(client, sessionId, seq, payload);
+      return undefined;
+    }
+
+    // Its turn: the common case, processed without being buffered first.
+    const response = await applyEvent(client, engine, session, event);
+    await sequence.complete(client, event, payload, response);
+    if (slot.anyBuffered) await drain(client, engine, sessionId);
+    onProgress();
+    return response;
   });
 }
 
@@ -180,28 +188,38 @@ export async function recordEvent(
   const { session_id: sessionId, seq } = event;
   const started = Date.now();
   const progress = { made: false };
-  let response = await admit(pool, engine, event, payload, () => {
-    progress.made = true;
-  });
+  let response = await whileArriving(sessionId, seq, () =>
+    inTurn(sessionId, () =>
+      admit(pool, engine, event, payload, () => {
+        progress.made = true;
+      }),
+    ),
+  );
   // Announce only after the commit, when the results are visible.
   if (progress.made) announceChange(sessionId);
 
   // Wait without holding a connection or a lock.
   while (!response) {
     await waitForChange(sessionId, POLL_MS);
+    response = (await repository.findEvent(pool, sessionId, seq))?.response;
+    if (response) break;
+
     const waited = Date.now() - started;
     if (waited > ABANDON_AFTER_MS) throw new Error(`Gave up waiting for seq ${String(seq)}`);
 
     const force = waited > FORCE_AFTER_MS;
-    if (force || (await sequence.isGapExpired(pool, sessionId))) {
-      const processed = await withTransaction(pool, async (client) => {
-        await repository.lockSession(client, sessionId);
-        await sequence.skipGap(client, sessionId, force);
-        return drain(client, engine, sessionId);
-      });
+    const missing = force ? undefined : await sequence.overdueSeq(pool, sessionId);
+    // A seq that has reached us but is still queued is not missing.
+    if (force || (missing !== undefined && !isArriving(sessionId, missing))) {
+      const processed = await inTurn(sessionId, () =>
+        withTransaction(pool, async (client) => {
+          await repository.lockSession(client, sessionId);
+          await sequence.skipGap(client, sessionId, force);
+          return drain(client, engine, sessionId);
+        }),
+      );
       if (processed) announceChange(sessionId);
     }
-    response = (await repository.findEvent(pool, sessionId, seq))?.response;
   }
   return response;
 }
