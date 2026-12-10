@@ -23,9 +23,3 @@ export type Ruleset = z.infer<typeof rulesetSchema>;
 export type CompileResult = { ok: true; compiled: unknown } | { ok: false };
 
 export type CompileRuleset = (ruleset: Ruleset) => CompileResult;
-
-/**
- * Placeholder until Task 06: it does not read the English rule texts, so every structurally valid
- * ruleset is accepted with no compiled rules.
- */
-export const compileRuleset: CompileRuleset = () => ({ ok: true, compiled: null });

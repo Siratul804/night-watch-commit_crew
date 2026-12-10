@@ -72,16 +72,18 @@ describe.skipIf(!connectionString)('facts from stored history (needs TEST_DATABA
     await send(sessionStart(sid));
     await send(sessionStart(other));
 
-    await send(login(sid, 3));
+    const third = send(login(sid, 3)); // held until seq 2 arrives
     await send(login(sid, 2));
+    await third;
     await send(login(sid, 2)); // duplicate
     await send(login(sid, 3)); // duplicate
     await send({ ...login(sid, 4), success: 'no' }); // invalid
-    await send(login(sid, 9)); // later seq than the transfer
     await send(login(other, 2));
+    await send(login(sid, 4));
+    await send({ ...login(sid, 4), success: true }); // mismatch
 
-    expect(await failedLogins(sid, 5)).toMatchObject({ 'f.failed_logins_45m': 2 });
-    expect(await failedLogins(other, 5)).toMatchObject({ 'f.failed_logins_45m': 1 });
+    expect(await failedLogins(sid, 5)).toMatchObject({ 'f.failed_logins_45m': 3 });
+    expect(await failedLogins(other, 3)).toMatchObject({ 'f.failed_logins_45m': 1 });
   });
 
   it('omits facts for a transaction that never reaches the rules', async () => {

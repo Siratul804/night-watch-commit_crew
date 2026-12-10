@@ -37,6 +37,6 @@ npm run db:migrate
 ## Endpoints
 
 - `GET /health` returns `{"status":"ok"}`
-- `POST /decide` handles session and non-money events; money decisions use a temporary no-match rule evaluator
+- `POST /decide` handles every event type; rule texts are compiled by a deterministic parser (unknown wordings return 422)
 
 Read `docs/AI_CONTEXT.md` before changing or extending the implementation.

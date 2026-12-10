@@ -2,7 +2,7 @@
 
 Primary onboarding document for any AI coding assistant or developer working on Night Watch (RUET CSE Fest 2K27, Byte City AI Hackathon, Mission 01). Read this before modifying code.
 
-Last updated: 2026-12-10 (BST, UTC+06:00). Implementation status: sessions, event handling, the banking pipeline and the feature engine are built; rule compiler, rule evaluator, sequencing and verdict effects are not (Section 15).
+Last updated: 2026-12-10 (BST, UTC+06:00). Implementation status: all event processing is built, including sequencing and analyst verdicts; not deployed (Section 15).
 
 ## How to read this file
 
@@ -866,25 +866,25 @@ Held amount of an account = sum of its `OPEN` holds.
 
 Status as of 2026-12-10 is in the last column. Update it when work is done. Each milestone must be independently testable.
 
-| #   | Milestone                                                                                                 | Depends on      | Official source         | Key tests                                                                                       | Status                                                                                   |
-| --- | --------------------------------------------------------------------------------------------------------- | --------------- | ----------------------- | ----------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| M0  | Project scaffold, Vitest, Night 0 fixture copied to `fixtures/`                                           | none            | PS §14                  | Test runner works                                                                               | Done                                                                                     |
-| M1  | HTTP skeleton: `GET /health`; `POST /decide` with custom JSON parser; error reply builder                 | M0              | PS §5, §8.4             | `/health` 200; malformed and non-object bodies give `MALFORMED_JSON`                            | Done                                                                                     |
-| M2  | Deploy the skeleton to a public HTTPS host                                                                | M1              | PS §12, §13             | Health reachable from outside; cold start under 90 s                                            | Not started                                                                              |
-| M3  | Validation and 400 codes                                                                                  | M1              | PS §7, §8.4             | One test per 400 code; `null` is `MISSING_FIELD`; `memo` may be absent or null                  | Done                                                                                     |
-| M4  | Session store, `SESSION_START`, `UNKNOWN_SESSION`                                                         | M3              | PS §6, §7.7             | Isolation between sessions; ACK on start                                                        | Done                                                                                     |
-| M5  | Sequencer: ordering, gap timeout, `STALE_SEQ`, duplicates, `PAYLOAD_MISMATCH`                             | M4              | PS §6, §8.4             | Out-of-order pair; dropped event; late copy; duplicate gets identical stored response           | Partial: duplicates and `PAYLOAD_MISMATCH` only; no ordering, gap timeout or `STALE_SEQ` |
-| M6  | Ledger and pipeline steps 1 to 3 and 7 (money in, frozen, funds, apply and store)                         | M5              | PS §10.1, §10.2         | Credit, debit, insufficient funds, `balance_after`                                              | Done                                                                                     |
-| M7  | Hold, capacity and freeze (steps 5, 6), analyst verdicts, internal transfers                              | M6              | PS §10.2 to §10.5       | Capacity per Dhaka hour; verdict release and capture; frozen account declines                   | Partial: holds, capacity, freeze, internal transfers; no verdict effects                 |
-| M8  | Rule evaluator with a hand-written compiled ruleset (R-ATO-02, R-ATO-03)                                  | M6              | RL §1.2 to §1.4         | Operators, missing facts, strict types, empty `all` and `any`, priority and stop                | Not started: temporary no-match evaluator in place                                       |
-| M9  | Built-in facts and the first features (`f.mins_since_sim_swap`, `f.failed_logins_45m`, `f.out_count_10m`) | M8              | RL §1.5, §1.6           | Window edges, minutes rounded down, missing versus 0                                            | Done                                                                                     |
-| M10 | **Night 0 replay passes** (with hand-coded rules)                                                         | M5, M7, M8, M9  | PS §14, N0              | Section 12 harness                                                                              | Not started                                                                              |
-| M11 | Remaining features of RL §2                                                                               | M9              | RL §2                   | One test per feature                                                                            | Done                                                                                     |
-| M12 | `facts` echo in responses and `RULES_UPDATE` replacement                                                  | M10             | PS §8.2, RL §1          | Facts from enabled rules only; null for missing; update keeps history                           | Done, but live responses have no facts until the compiler exists                         |
-| M13 | Rule compiler (English to compiled rules), caching, failure behaviour                                     | M8, U14 decided | RL §1.1, §1.7, §1.8, §2 | Rewordings of the example rules compile to the same rules; numbers and quoted strings preserved | Not started: placeholder compiler                                                        |
-| M14 | Concurrency and load tests; timeouts under 8 s                                                            | M10, M13        | PS §3, §12              | About 30 simultaneous requests over several sessions                                            | Partial: single-night concurrency tests                                                  |
-| M15 | Persistence (only if agreed in 14.1)                                                                      | M5, M7          | PS §12                  | Restart recovery                                                                                | Done (14.1)                                                                              |
-| M16 | Submission: repo access, explanation video, form before 22:00                                             | M2              | PS §13                  | Submitted                                                                                       | Not started                                                                              |
+| #   | Milestone                                                                                                 | Depends on      | Official source         | Key tests                                                                                       | Status                                                 |
+| --- | --------------------------------------------------------------------------------------------------------- | --------------- | ----------------------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
+| M0  | Project scaffold, Vitest, Night 0 fixture copied to `fixtures/`                                           | none            | PS §14                  | Test runner works                                                                               | Done                                                   |
+| M1  | HTTP skeleton: `GET /health`; `POST /decide` with custom JSON parser; error reply builder                 | M0              | PS §5, §8.4             | `/health` 200; malformed and non-object bodies give `MALFORMED_JSON`                            | Done                                                   |
+| M2  | Deploy the skeleton to a public HTTPS host                                                                | M1              | PS §12, §13             | Health reachable from outside; cold start under 90 s                                            | Not started                                            |
+| M3  | Validation and 400 codes                                                                                  | M1              | PS §7, §8.4             | One test per 400 code; `null` is `MISSING_FIELD`; `memo` may be absent or null                  | Done                                                   |
+| M4  | Session store, `SESSION_START`, `UNKNOWN_SESSION`                                                         | M3              | PS §6, §7.7             | Isolation between sessions; ACK on start                                                        | Done                                                   |
+| M5  | Sequencer: ordering, gap timeout, `STALE_SEQ`, duplicates, `PAYLOAD_MISMATCH`                             | M4              | PS §6, §8.4             | Out-of-order pair; dropped event; late copy; duplicate gets identical stored response           | Done                                                   |
+| M6  | Ledger and pipeline steps 1 to 3 and 7 (money in, frozen, funds, apply and store)                         | M5              | PS §10.1, §10.2         | Credit, debit, insufficient funds, `balance_after`                                              | Done                                                   |
+| M7  | Hold, capacity and freeze (steps 5, 6), analyst verdicts, internal transfers                              | M6              | PS §10.2 to §10.5       | Capacity per Dhaka hour; verdict release and capture; frozen account declines                   | Done                                                   |
+| M8  | Rule evaluator with a hand-written compiled ruleset (R-ATO-02, R-ATO-03)                                  | M6              | RL §1.2 to §1.4         | Operators, missing facts, strict types, empty `all` and `any`, priority and stop                | Done                                                   |
+| M9  | Built-in facts and the first features (`f.mins_since_sim_swap`, `f.failed_logins_45m`, `f.out_count_10m`) | M8              | RL §1.5, §1.6           | Window edges, minutes rounded down, missing versus 0                                            | Done                                                   |
+| M10 | **Night 0 replay passes** (with hand-coded rules)                                                         | M5, M7, M8, M9  | PS §14, N0              | Section 12 harness                                                                              | Done (all 7 deliveries)                                |
+| M11 | Remaining features of RL §2                                                                               | M9              | RL §2                   | One test per feature                                                                            | Done                                                   |
+| M12 | `facts` echo in responses and `RULES_UPDATE` replacement                                                  | M10             | PS §8.2, RL §1          | Facts from enabled rules only; null for missing; update keeps history                           | Done                                                   |
+| M13 | Rule compiler (English to compiled rules), caching, failure behaviour                                     | M8, U14 decided | RL §1.1, §1.7, §1.8, §2 | Rewordings of the example rules compile to the same rules; numbers and quoted strings preserved | Done for known wordings only (15.3)                    |
+| M14 | Concurrency and load tests; timeouts under 8 s                                                            | M10, M13        | PS §3, §12              | About 30 simultaneous requests over several sessions                                            | Partial: tested locally only, not against Neon latency |
+| M15 | Persistence (only if agreed in 14.1)                                                                      | M5, M7          | PS §12                  | Restart recovery                                                                                | Done (14.1)                                            |
+| M16 | Submission: repo access, explanation video, form before 22:00                                             | M2              | PS §13                  | Submitted                                                                                       | Not started                                            |
 
 Dependency summary: M0 to M5 is the foundation. M6 and M7 give correct money. M8 to M10 give the first end-to-end proof on Night 0. M11 to M13 widen coverage to hidden nights. M14 to M16 are hardening and submission.
 
@@ -895,12 +895,12 @@ Suggested priority order given the 22:00 lock: M1, M2 (deploy early), M5, M6, M7
 Layout: `src/modules/events/` (validation, dispatch), `src/modules/sessions/` (service, repository, ruleset and compiler seam), `src/modules/bank/` (pure pipeline, rule-evaluator interface, service, repository), `src/modules/features/` (features, built-ins, fact selection, history query), `src/modules/rules/` (compiled-rule types), `src/db/` (pool, transaction, migrations).
 
 - All event types are validated and answered. Money events run the Section 9 pipeline.
-- **Temporary no-match evaluator** (`bank/rule-evaluator.ts`): every eligible money-out gets the ruleset `default`, with `matched_rules` `[]` and `facts` `{}`. HOLD capacity and freeze are tested only with injected evaluators. The evaluator returns the aggregated outcome, so U1 belongs there.
-- **Placeholder compiler** (`sessions/ruleset.ts`): rule texts are not read; every well-formed ruleset is ACKed.
-- Events are processed in arrival order.
-- `ANALYST_VERDICT` is ACKed and recorded; holds stay `OPEN` and no payee is marked.
-- Events after `SESSION_END` are accepted (U9).
-- Duplicates compare the **whole** payload, including `received_at` and unlisted fields. This differs from the U3 working assumption.
+- Rules are compiled by `rules/compiler.ts` and evaluated by `rules/evaluator.ts` (15.3).
+- Compiled rules are stored in `sessions.compiled_rules`; only enabled rules are compiled.
+- Events are processed in `seq` order (15.4).
+- `ANALYST_VERDICT` applies PS §10.4: releases or captures an `OPEN` hold, credits a held internal receiver on `LEGIT`, and records a fraud payee.
+- `SESSION_END` marks the night `ENDED`. The documents give no rule for later events, so none was added (U9).
+- Duplicates compare documented fields only, ignoring `received_at` (decision D4). An absent `memo` equals `null`.
 - Database tests run only when `TEST_DATABASE_URL` points to a disposable PostgreSQL database.
 
 ### 15.2 Feature engine
@@ -908,9 +908,9 @@ Layout: `src/modules/events/` (validation, dispatch), `src/modules/sessions/` (s
 Implemented: all 49 feature keywords (`features/compute.ts`), all 8 built-in facts and the listed `event.<path>` fields (`features/builtins.ts`), and selection of the facts read by enabled rules (`features/facts.ts`).
 
 - History is the session's `events` rows with a lower `seq`, read from PostgreSQL inside the event's transaction. Facts are computed only at pipeline step 4. Missing values are `null`; names outside the table and `event.*` fields are left out of `facts`.
-- **Until the compiler exists, no rule reads any fact, so live responses carry `facts: {}`.** The evaluator receives `facts`; it should use `eventField()` for `event.*` keywords.
-- The compiler must produce an array of `{ id, when }` rules (`rules/compiled.ts`).
-- No sequencing yet: a lower `seq` that arrives after a money event is not in that event's history.
+- `facts` carries every feature and built-in read by an enabled compiled rule. The evaluator reads `event.*` keywords with `eventField()`.
+- Compiled rules have the shape in `rules/compiled.ts`.
+- History is complete for each event's turn, because events are processed in `seq` order.
 
 Points the documents leave open:
 
@@ -924,6 +924,41 @@ Points the documents leave open:
 | U13 FRAUD verdict on an unprocessed transfer                                     | Marks no payee                                        |
 
 Test results (2026-12-10): build, type check, lint and Prettier pass; 353 of 353 tests pass with a temporary PostgreSQL 17; without a database 328 pass and 25 are skipped.
+
+### 15.3 Rule compiler and evaluator
+
+- **Compiler** (`rules/compiler.ts`, wordings in `rules/phrases.ts`): a deterministic recursive-descent parser, no model or network. It must consume the whole text. One enabled rule it cannot read fails the ruleset with 422. It never guesses.
+- **Covered:** both Night 0 wordings; the §1.7 outcome, boundary, list, missing, type and grouping phrases; `all` / `any` / `not`; and a fixed set of fact wordings.
+- **Main risk:** the desk's wording is free, and the documents do not list every way to name a fact. Hidden nights are likely to use wordings the parser does not know. Several keywords have no wording at all yet (for example the current-event variants of the distinct-sender features, `f.agents_90m`, `f.cust_amt_60m`, `f.dev_big_60m`, `f.out_new_sum_90m`, `f.card_max_120m`). Extend `phrases.ts` with a test for each new wording.
+- A rule that names something outside the table is meant to read a missing fact. This works for undefined windows and "risk score"; any other unknown concept gives 422.
+- A group accepts only its own conjunction ("any ..." takes "or"); mixed forms are refused.
+- **Evaluator:** RL §1.2 to §1.4, plus decisions D2, D3 and D5 (Section 19).
+
+Test results (2026-12-10): build, type check, lint and Prettier pass; 436 of 436 tests pass with a temporary PostgreSQL 17.
+
+### 15.4 Sequencing
+
+- `sessions.next_seq` is the next turn. A delivery is validated, then under the session row lock: a processed `seq` returns its stored response (or `PAYLOAD_MISMATCH`), a `seq` below `next_seq` that was never processed is `STALE_SEQ`, and anything else is stored in `buffered_events`. Every event whose turn has come is then processed in the same transaction.
+- A request whose event is still buffered waits without a connection or lock. It is woken in-process and also polls PostgreSQL every 250 ms, which remains the source of truth.
+- 400 errors, including `UNKNOWN_ACCOUNT`, are decided on arrival and never take a turn.
+- Migration `003-sequencing` adds `sessions.next_seq`, `sessions.gap_started_at`, `buffered_events`, `fraud_payees` and the `RELEASE` ledger kind.
+- `fraud_payees` records confirmed payees. The `counterparty.confirmed_fraud` fact is still derived from event history, which gives the same answer.
+
+Choices where the documents are silent **[DECISION]**:
+
+| Point                             | Choice                                                                                                                                                                 |
+| --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| U2 gap timer                      | Starts when an event is first blocked by the gap. On expiry, all missing seqs up to the earliest buffered event are given up together; a later gap gets its own timer. |
+| U10 duplicate of a buffered event | Waits and returns the original's response; a changed one gets `PAYLOAD_MISMATCH` at once.                                                                              |
+| 8 s limit                         | A request that has waited 6 s forces the gap closed; it errors at 7.5 s.                                                                                               |
+
+Risks:
+
+- A waiting request lives in one server process. After a restart, buffered events are processed when the session next receives an event.
+- Each event takes about ten database round trips, and events of one night are serialized. **Deploy the service in the same region as the Neon database**, or bursts may exceed 8 s.
+- Not load-tested against Neon.
+
+Test results (2026-12-10): build, type check and lint pass; 448 of 448 tests pass with a temporary PostgreSQL 17 (410 pass and 38 are skipped without one). Night 0 replayed against the built server in delivery order: 0 mismatches in 7 (`explanation` not compared).
 
 ## 16. Important edge cases and common implementation mistakes
 
@@ -1008,6 +1043,20 @@ Nobody should resolve these silently. Keep the working assumption isolated and l
 | V1  | Feature table in 7.2 and the event-field list in 7.4 were transcribed from RL §2                              | Features                                         | Re-check each definition against the PDF while implementing it.                             |
 
 ---
+
+## 19. Design decisions for underspecified behaviour **[DECISION]**
+
+These are **our chosen interpretations, NOT official requirements**. Official text stays in Sections 1 to 12 and wins if a clarification contradicts any of these. Chosen by the team on 2026-12-10.
+
+| #   | Decision                                                                                                                                                                  | Relation to the official text                                 | Settles |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- | ------- |
+| D1  | Rules are evaluated by ascending priority, then ascending rule ID.                                                                                                        | Restates RL §1.2 (code-point order), so this one is official. | none    |
+| D2  | Every matching rule updates the current decision; the last matched rule before a stop determines the final decision.                                                      | Not specified.                                                | U1      |
+| D3  | Matched rule reasons are collected in evaluation order, preserving duplicates. `NONE` is excluded when any substantive reason exists; otherwise the result is `["NONE"]`. | Not specified. PS §8.2 only says order matters.               | U1      |
+| D4  | Duplicate comparison ignores `received_at` and undocumented extra fields, and compares all documented event fields.                                                       | Not specified.                                                | U3      |
+| D5  | The account is frozen if the final decision is `DECLINE` and any matched `DECLINE` rule has `freeze=true`.                                                                | Restates PS §10.2 step 6, so this one is official.            | none    |
+
+D4 is implemented. All five decisions are in the code.
 
 ## AI WORKING AGREEMENT
 

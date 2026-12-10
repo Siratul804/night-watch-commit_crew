@@ -22,15 +22,3 @@ export interface RuleInput {
 }
 
 export type EvaluateRules = (input: RuleInput) => RuleOutcome;
-
-/**
- * TEMPORARY until the rule engine exists: no rule ever matches, so every eligible transaction
- * gets the ruleset's default.
- */
-export const noMatchEvaluator: EvaluateRules = ({ ruleset }) => ({
-  decision: ruleset.default.decision,
-  reasonCodes: [ruleset.default.reason],
-  matchedRules: [],
-  freeze: false,
-  facts: {},
-});

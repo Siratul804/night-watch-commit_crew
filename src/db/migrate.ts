@@ -1,12 +1,14 @@
 import type { Pool } from 'pg';
 import { sql as sessions } from './migrations/001-sessions.js';
 import { sql as banking } from './migrations/002-banking.js';
+import { sql as sequencing } from './migrations/003-sequencing.js';
 import { withTransaction } from './transaction.js';
 
 // Append only: never edit a migration that has already been applied.
 const migrations = [
   { name: '001-sessions', sql: sessions },
   { name: '002-banking', sql: banking },
+  { name: '003-sequencing', sql: sequencing },
 ];
 
 /** Applies pending migrations and returns their names. */

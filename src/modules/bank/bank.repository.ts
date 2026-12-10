@@ -35,7 +35,7 @@ export interface LedgerEntry {
   sessionId: string;
   seq: number;
   accountId: string;
-  kind: 'CREDIT' | 'DEBIT' | 'RESERVE';
+  kind: 'CREDIT' | 'DEBIT' | 'RESERVE' | 'RELEASE';
   /** Signed change to the available balance. */
   amount: number;
 }

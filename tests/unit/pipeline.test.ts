@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { decideMoneyOut, type MoneyOutInput } from '../../src/modules/bank/pipeline.js';
-import { noMatchEvaluator, type RuleOutcome } from '../../src/modules/bank/rule-evaluator.js';
-import { ruleset, transfer } from '../support/events.js';
+import type { RuleOutcome } from '../../src/modules/bank/rule-evaluator.js';
 
 const outcome = (over: Partial<RuleOutcome> = {}): RuleOutcome => ({
   decision: 'APPROVE',
@@ -75,20 +74,5 @@ describe('decideMoneyOut', () => {
     const evaluate = () => outcome({ decision: 'DECLINE', freeze: true });
 
     expect((await decideMoneyOut(input({ evaluate }))).freeze).toBe(true);
-  });
-});
-
-describe('noMatchEvaluator (temporary)', () => {
-  it('matches nothing and returns the ruleset default', () => {
-    const rules = { ...ruleset('R-1'), default: { decision: 'HOLD', reason: 'NONE' } } as const;
-
-    expect(
-      noMatchEvaluator({
-        event: transfer('S-1', 2, 1) as never,
-        ruleset: { ...rules, rules: [] },
-        compiled: null,
-        facts: {},
-      }),
-    ).toEqual(outcome({ decision: 'HOLD' }));
   });
 });
