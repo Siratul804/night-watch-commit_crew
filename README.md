@@ -198,12 +198,12 @@ The challenge grader communicates with exactly two API endpoints.
 | GET | `/health` | Checks service availability. | `200 OK` |
 | POST | `/decide` | Processes every supported banking event. | `200 OK` |
 
-**Base URL:** The publicly deployed HTTPS service URL.
+**Base URL:** https://night-watch-commit-crew-8xfk.onrender.com/
 
 Example:
 
 ```text
-https://your-service.onrender.com
+https://night-watch-commit-crew-8xfk.onrender.com/
 ```
 
 ## 1. GET `/health`
