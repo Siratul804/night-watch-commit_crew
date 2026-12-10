@@ -2,82 +2,67 @@ import type { PoolClient } from 'pg';
 import type { BankEvent } from '../events/schemas.js';
 import type { StoredEvent, StoredResponse } from './session.repository.js';
 
-export interface Slot {
-  stored: StoredEvent | undefined;
-  buffered: Record<string, unknown> | undefined;
-  anyBuffered: boolean;
-  knownAccounts: number;
+export interface Slots {
+  stored: Map<number, StoredEvent>;
+  buffered: Map<number, unknown>;
+  knownAccounts: Set<string>;
 }
 
 /**
- * Everything needed to place one delivery, in one round trip. Must follow the session lock in a
- * separate statement, so it sees what the previous holder committed.
+ * Everything needed to place a batch of deliveries, in one round trip. Must follow the session lock
+ * in a separate statement, so it sees what the previous holder committed.
  */
-export async function inspectSlot(
+export async function inspectSlots(
   client: PoolClient,
   sessionId: string,
-  seq: number,
+  seqs: number[],
   accountIds: string[],
-): Promise<Slot> {
+): Promise<Slots> {
   const result = await client.query<{
+    kind: 'stored' | 'buffered' | 'account';
+    seq: string | null;
     payload: unknown;
-    response_status: number | null;
+    response_status: number;
     response_body: object;
-    buffered: Record<string, unknown> | null;
-    any_buffered: boolean;
-    known_accounts: number;
+    account_id: string;
   }>(
-    `SELECT e.payload, e.response_status, e.response_body,
-       (SELECT payload FROM buffered_events WHERE session_id = $1 AND seq = $2) AS buffered,
-       EXISTS (SELECT 1 FROM buffered_events WHERE session_id = $1) AS any_buffered,
-       (SELECT count(*)::int FROM accounts
-        WHERE session_id = $1 AND account_id = ANY($3)) AS known_accounts
-     FROM (SELECT 1) AS one
-     LEFT JOIN events e ON e.session_id = $1 AND e.seq = $2`,
-    [sessionId, seq, accountIds],
+    `SELECT 'stored' AS kind, seq, payload, response_status, response_body, NULL AS account_id
+     FROM events WHERE session_id = $1 AND seq = ANY($2::bigint[])
+     UNION ALL
+     SELECT 'buffered', seq, payload, NULL, NULL, NULL FROM buffered_events WHERE session_id = $1
+     UNION ALL
+     SELECT 'account', NULL, NULL, NULL, NULL, account_id
+     FROM accounts WHERE session_id = $1 AND account_id = ANY($3)`,
+    [sessionId, seqs, accountIds],
   );
-  const row = result.rows[0];
-  if (!row) throw new Error('Slot query returned nothing');
-  return {
-    stored:
-      row.response_status === null
-        ? undefined
-        : {
-            payload: row.payload,
-            response: { status: row.response_status, body: row.response_body },
-          },
-    buffered: row.buffered ?? undefined,
-    anyBuffered: row.any_buffered,
-    knownAccounts: row.known_accounts,
-  };
+  const slots: Slots = { stored: new Map(), buffered: new Map(), knownAccounts: new Set() };
+  for (const row of result.rows) {
+    if (row.kind === 'account') slots.knownAccounts.add(row.account_id);
+    else if (row.kind === 'buffered') slots.buffered.set(Number(row.seq), row.payload);
+    else {
+      slots.stored.set(Number(row.seq), {
+        payload: row.payload,
+        response: { status: row.response_status, body: row.response_body },
+      });
+    }
+  }
+  return slots;
 }
 
-export async function findBuffered(
-  client: PoolClient,
-  sessionId: string,
-  seq: number,
-): Promise<Record<string, unknown> | undefined> {
-  const result = await client.query<{ payload: Record<string, unknown> }>(
-    'SELECT payload FROM buffered_events WHERE session_id = $1 AND seq = $2',
-    [sessionId, seq],
-  );
-  return result.rows[0]?.payload;
-}
-
-/** Buffers a future event and starts the gap timer if it is not already running. */
+/** Buffers future events and starts the gap timer if it is not already running. */
 export async function insertBuffered(
   client: PoolClient,
   sessionId: string,
-  seq: number,
-  payload: unknown,
+  events: Map<number, unknown>,
 ): Promise<void> {
   await client.query(
     `WITH buffered AS (
-       INSERT INTO buffered_events (session_id, seq, payload) VALUES ($1, $2, $3)
+       INSERT INTO buffered_events (session_id, seq, payload)
+       SELECT $1, * FROM unnest($2::bigint[], $3::text[]::json[])
      )
      UPDATE sessions SET gap_started_at = COALESCE(gap_started_at, clock_timestamp())
      WHERE session_id = $1`,
-    [sessionId, seq, JSON.stringify(payload)],
+    [sessionId, [...events.keys()], [...events.values()].map((value) => JSON.stringify(value))],
   );
 }
 

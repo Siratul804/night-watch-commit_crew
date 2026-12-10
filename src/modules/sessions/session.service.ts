@@ -108,27 +108,6 @@ async function applyEvent(
   return ack();
 }
 
-/** Processes every waiting event whose turn has come, in seq order. */
-async function drain(client: PoolClient, engine: Engine, sessionId: string): Promise<boolean> {
-  let processed = false;
-  for (;;) {
-    const session = await repository.lockSession(client, sessionId);
-    if (!session) break;
-    const payload = await sequence.findBuffered(client, sessionId, session.nextSeq);
-    if (!payload) break;
-
-    const parsed = parseEvent(payload);
-    if (!parsed.ok || parsed.event.type === 'SESSION_START') {
-      throw new Error(`Buffered event ${String(session.nextSeq)} is not valid`);
-    }
-    const response = await applyEvent(client, engine, session, parsed.event);
-    await sequence.complete(client, parsed.event, payload, response);
-    processed = true;
-  }
-  await sequence.updateGapTimer(client, sessionId);
-  return processed;
-}
-
 /** The accounts a money event moves money on. */
 function accountsOf(event: SessionEvent): string[] {
   if (!isMoneyEvent(event)) return [];
@@ -137,40 +116,143 @@ function accountsOf(event: SessionEvent): string[] {
     : [event.account_id];
 }
 
-/** Takes in one delivery. Undefined means it is buffered, waiting for an earlier seq. */
+interface Delivery {
+  event: SessionEvent;
+  payload: unknown;
+}
+
+interface Settled {
+  /** One per delivery, in order. Undefined means buffered, waiting for an earlier seq. */
+  responses: (StoredResponse | undefined)[];
+  processed: boolean;
+}
+
+function parseBuffered(seq: number, payload: unknown): SessionEvent {
+  const parsed = parseEvent(payload as Record<string, unknown>);
+  if (!parsed.ok || parsed.event.type === 'SESSION_START') {
+    throw new Error(`Buffered event ${String(seq)} is not valid`);
+  }
+  return parsed.event;
+}
+
+/**
+ * Takes in the queued deliveries of one night and processes every event whose turn has come, in
+ * seq order, under one session lock and in the caller's transaction.
+ */
+async function settle(
+  client: PoolClient,
+  engine: Engine,
+  sessionId: string,
+  deliveries: Delivery[],
+): Promise<Settled> {
+  let session = await repository.lockSession(client, sessionId);
+  if (!session) {
+    return { responses: deliveries.map(() => error(400, 'UNKNOWN_SESSION')), processed: false };
+  }
+  const slots = await sequence.inspectSlots(
+    client,
+    sessionId,
+    deliveries.map(({ event }) => event.seq),
+    deliveries.flatMap(({ event }) => accountsOf(event)),
+  );
+
+  // Place each delivery, in arrival order.
+  const turn = session.nextSeq;
+  const waiting = slots.buffered;
+  const arrived = new Map<number, unknown>();
+  const placed = deliveries.map(({ event, payload }): StoredResponse | number => {
+    // A 400: checked before anything is stored, so the event does not take its seq.
+    if (accountsOf(event).some((id) => !slots.knownAccounts.has(id))) {
+      return error(400, 'UNKNOWN_ACCOUNT');
+    }
+    const stored = slots.stored.get(event.seq);
+    if (stored) return sameEvent(stored.payload, payload) ? stored.response : mismatch();
+    if (event.seq < turn) return error(409, 'STALE_SEQ');
+    const earlier = waiting.get(event.seq);
+    if (earlier !== undefined) return sameEvent(earlier, payload) ? event.seq : mismatch();
+    waiting.set(event.seq, payload);
+    arrived.set(event.seq, payload);
+    return event.seq;
+  });
+
+  // Process consecutive events only: never across a missing seq.
+  const done = new Map<number, StoredResponse>();
+  let next = session.nextSeq;
+  for (let payload = waiting.get(next); payload !== undefined; payload = waiting.get(next)) {
+    const event = parseBuffered(next, payload);
+    const response = await applyEvent(client, engine, session, event);
+    await sequence.complete(client, event, payload, response);
+    done.set(next, response);
+    waiting.delete(next);
+    arrived.delete(next);
+    next += 1;
+    // Only a rules update changes what later events read from the session.
+    if (event.type === 'RULES_UPDATE' && waiting.has(next)) {
+      session = (await repository.lockSession(client, sessionId)) ?? session;
+    }
+  }
+
+  if (arrived.size) await sequence.insertBuffered(client, sessionId, arrived);
+  else if (done.size && waiting.size) await sequence.updateGapTimer(client, sessionId);
+
+  return {
+    responses: placed.map((p) => (typeof p === 'number' ? done.get(p) : p)),
+    processed: done.size > 0,
+  };
+}
+
+interface Pending extends Delivery {
+  resolve: (response: StoredResponse | undefined) => void;
+  reject: (reason: unknown) => void;
+}
+
+const pending = new Map<string, Pending[]>();
+
+async function commit(pool: Pool, engine: Engine, sessionId: string, batch: Pending[]) {
+  const { responses, processed } = await withTransaction(pool, (client) =>
+    settle(client, engine, sessionId, batch),
+  );
+  // Only after the commit, when the results are visible.
+  batch.forEach((delivery, i) => {
+    delivery.resolve(responses[i]);
+  });
+  if (processed) announceChange(sessionId);
+}
+
+async function flush(pool: Pool, engine: Engine, sessionId: string): Promise<void> {
+  const batch = pending.get(sessionId) ?? [];
+  pending.delete(sessionId);
+  try {
+    await commit(pool, engine, sessionId, batch);
+  } catch (reason) {
+    if (batch.length === 1) {
+      batch[0]?.reject(reason);
+      return;
+    }
+    // Nothing was committed. Retry one at a time, so one bad event does not fail the others.
+    for (const delivery of batch) {
+      await commit(pool, engine, sessionId, [delivery]).catch(delivery.reject);
+    }
+  }
+}
+
+/** Queues one delivery; whatever queues behind a running transaction goes in together. */
 function admit(
   pool: Pool,
   engine: Engine,
   event: SessionEvent,
   payload: unknown,
-  onProgress: () => void,
 ): Promise<StoredResponse | undefined> {
-  const { session_id: sessionId, seq } = event;
-  const accountIds = accountsOf(event);
-
-  return withTransaction(pool, async (client) => {
-    const session = await repository.lockSession(client, sessionId);
-    if (!session) return error(400, 'UNKNOWN_SESSION');
-    const slot = await sequence.inspectSlot(client, sessionId, seq, accountIds);
-    // A 400: checked before anything is stored, so the event does not take its seq.
-    if (slot.knownAccounts < accountIds.length) return error(400, 'UNKNOWN_ACCOUNT');
-
-    if (slot.stored) {
-      return sameEvent(slot.stored.payload, payload) ? slot.stored.response : mismatch();
+  const sessionId = event.session_id;
+  return new Promise((resolve, reject) => {
+    const delivery = { event, payload, resolve, reject };
+    const queued = pending.get(sessionId);
+    if (queued) {
+      queued.push(delivery);
+      return;
     }
-    if (seq < session.nextSeq) return error(409, 'STALE_SEQ');
-    if (slot.buffered) return sameEvent(slot.buffered, payload) ? undefined : mismatch();
-    if (seq > session.nextSeq) {
-      await sequence.insertBuffered(client, sessionId, seq, payload);
-      return undefined;
-    }
-
-    // Its turn: the common case, processed without being buffered first.
-    const response = await applyEvent(client, engine, session, event);
-    await sequence.complete(client, event, payload, response);
-    if (slot.anyBuffered) await drain(client, engine, sessionId);
-    onProgress();
-    return response;
+    pending.set(sessionId, [delivery]);
+    void inTurn(sessionId, () => flush(pool, engine, sessionId));
   });
 }
 
@@ -187,16 +269,7 @@ export async function recordEvent(
 ): Promise<StoredResponse> {
   const { session_id: sessionId, seq } = event;
   const started = Date.now();
-  const progress = { made: false };
-  let response = await whileArriving(sessionId, seq, () =>
-    inTurn(sessionId, () =>
-      admit(pool, engine, event, payload, () => {
-        progress.made = true;
-      }),
-    ),
-  );
-  // Announce only after the commit, when the results are visible.
-  if (progress.made) announceChange(sessionId);
+  let response = await whileArriving(sessionId, seq, () => admit(pool, engine, event, payload));
 
   // Wait without holding a connection or a lock.
   while (!response) {
@@ -215,7 +288,7 @@ export async function recordEvent(
         withTransaction(pool, async (client) => {
           await repository.lockSession(client, sessionId);
           await sequence.skipGap(client, sessionId, force);
-          return drain(client, engine, sessionId);
+          return (await settle(client, engine, sessionId, [])).processed;
         }),
       );
       if (processed) announceChange(sessionId);

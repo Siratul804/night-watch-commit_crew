@@ -938,8 +938,8 @@ Test results (2026-12-10): build, type check, lint and Prettier pass; 436 of 436
 
 ### 15.4 Sequencing
 
-- `sessions.next_seq` is the next turn. A delivery is validated, then under the session row lock: a processed `seq` returns its stored response (or `PAYLOAD_MISMATCH`), a `seq` below `next_seq` that was never processed is `STALE_SEQ`, a future one is stored in `buffered_events`, and the one whose turn it is is processed at once, followed by every buffered event it unblocks, in the same transaction.
-- `sessions/admission.ts` queues one night's work in process, so queued requests hold no connection, and a `seq` that has arrived but is still queued is not given up by the gap timer.
+- `sessions.next_seq` is the next turn. A delivery is validated, then placed under the session row lock: a processed `seq` returns its stored response (or `PAYLOAD_MISMATCH`), a `seq` below `next_seq` that was never processed is `STALE_SEQ`, a future one is stored in `buffered_events`. Consecutive events whose turn has come are processed in seq order, never across a gap.
+- Deliveries that queue behind a running transaction of the same night are admitted as one batch: one transaction and one lock (`settle` in `session.service.ts`). If a batch fails it rolls back whole and its deliveries are retried one at a time. `sessions/admission.ts` keeps one night's transactions in order, and a `seq` that has arrived is not given up by the gap timer.
 - A request whose event is still buffered waits without a connection or lock. It is woken in-process and also polls PostgreSQL every 250 ms, which remains the source of truth.
 - 400 errors, including `UNKNOWN_ACCOUNT`, are decided on arrival and never take a turn.
 - Migration `003-sequencing` adds `sessions.next_seq`, `sessions.gap_started_at`, `buffered_events`, `fraud_payees` and the `RELEASE` ledger kind.
@@ -957,22 +957,24 @@ Choices where the documents are silent **[DECISION]**:
 
 Changes: fewer round trips per event (LOGIN 20 to 5, TRANSFER 26 to 8, duplicate 9 to 4); per-night admission queue and arrival tracking; more feature wordings in the compiler; "including this one" with no inclusive feature now fails compilation instead of being dropped.
 
-Response times with the app on a developer machine, about 54 ms from Neon (30 requests per scenario):
+Response times with the app on a developer machine, about 54 ms from Neon (30 requests per scenario, second of two runs, after batching):
 
-| Scenario                | Neon p50 / p95 / p99 ms | Over 8 s / non-200 | Local PostgreSQL p99 ms |
-| ----------------------- | ----------------------- | ------------------ | ----------------------- |
-| 30 nights, 1 event each | 898 / 1669 / 1677       | 0 / 0              | 230                     |
-| 6 nights, 5 events each | 3172 / 3368 / 3454      | 0 / 0              | 187                     |
-| 1 night, 30 shuffled    | 20917 / 26042 / 26411   | **26 / 3 (500)**   | 534                     |
+| Scenario                | Neon p50 / p95 / p99 ms | Over 8 s / non-200 |
+| ----------------------- | ----------------------- | ------------------ |
+| 30 nights, 1 event each | 859 / 1604 / 1611       | 0 / 0              |
+| 6 nights, 5 events each | 1567 / 1635 / 1673      | 0 / 0              |
+| 1 night, 30 shuffled    | 6791 / 6797 / 7410      | 0 / 0              |
+
+Before batching the shuffled night was 20242 / 25183 / 25527 ms, with 26 over 8 s and 3 errors.
 
 CPU cost is negligible: compiling the Night 0 ruleset takes 0.3 ms; all 49 features over a 1000-event history take 25 ms.
 
-Test results: build, type check, lint and format check pass. 456 of 456 tests pass with local PostgreSQL 17; without a database 418 pass and 38 are skipped; **against Neon 455 pass and 1 fails** (reverse burst of 30 events in one night, the same limit as above). Night 0 replayed in delivery order against the built server on Neon: 0 mismatches in 7 (`explanation` not compared). Neon has migrations 001 to 003.
+Test results: build, type check, lint and format check pass; 458 of 458 tests pass against Neon. Night 0 replayed in delivery order against the built server on Neon: 0 mismatches in 7 (`explanation` not compared). Neon has migrations 001 to 003.
 
 ### 15.6 Open failures and risks
 
-- **A large out-of-order burst on one night exceeds 8 s when the database is far away**, and some of those requests get 500. One night is processed serially at several round trips per event. **Deploy in the same region as the Neon database.** Not yet measured from a deployed host. A real fix would batch admission and drain.
-- If a drain transaction fails, it rolls back as a whole; a waiting request may get 500.
+- **The 30-event same-night burst has little margin** (slowest 7.4 s of 8 s, about 54 ms from Neon). A larger burst or a slower link would exceed the limit. **Deploy in the same region as the Neon database.** Not yet measured from a deployed host.
+- A failing event rolls back every event processed with it; a waiting request may get 500.
 - Waiting and queueing are per process: run one instance. After a restart, buffered events are processed when the night next receives an event.
 - Events after `SESSION_END` are accepted (documents are silent, U9).
 - The compiler knows specific wordings only; an unknown one gives 422. This is the main scoring risk.
