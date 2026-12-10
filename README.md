@@ -4,7 +4,7 @@ Mission 01 API foundation for the RUET CSE Fest 2K27 AI Hackathon.
 
 ## Requirements
 
-- Node.js 24 or compatible
+- Node.js 22.12 or newer
 - PostgreSQL
 
 ## Local setup
@@ -15,15 +15,9 @@ npm install
 npm run dev
 ```
 
-The service listens on `HOST:PORT` and uses `DATABASE_URL`. Pool limits use
-`DATABASE_POOL_MAX`, `DATABASE_IDLE_TIMEOUT_MS`, and
-`DATABASE_CONNECTION_TIMEOUT_MS`.
+The service listens on `HOST:PORT` and uses `DATABASE_URL` (a `postgresql://` connection string). `npm run dev`, `npm start` and `npm run db:check` (and `npm run db:migrate`) load `.env` and then `.env.local` if they exist; variables already set in the environment take precedence. Do not overwrite an existing `.env` with the example file.
 
-Check PostgreSQL connectivity without starting the HTTP server:
-
-```bash
-npm run db:check
-```
+Check database connectivity with `npm run db:check`. `GET /health` does not depend on the database. Run `npm run db:migrate` once before serving events (after a build, `node dist/scripts/db-migrate.js`). Tests need no credentials; the session tests are skipped unless `TEST_DATABASE_URL` points to a disposable PostgreSQL database.
 
 ## Commands
 
@@ -36,11 +30,13 @@ npm run test:watch
 npm run typecheck
 npm run lint
 npm run format:check
+npm run db:check
+npm run db:migrate
 ```
 
 ## Endpoints
 
 - `GET /health` returns `{"status":"ok"}`
-- `POST /decide` is registered with a temporary HTTP 501 response until event processing is implemented
+- `POST /decide` handles session and non-money events; money decisions use a temporary no-match rule evaluator
 
 Read `docs/AI_CONTEXT.md` before changing or extending the implementation.
