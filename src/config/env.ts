@@ -5,6 +5,9 @@ const envSchema = z.object({
   HOST: z.string().min(1).default('127.0.0.1'),
   PORT: z.coerce.number().int().positive().max(65535).default(3000),
   DATABASE_URL: z.url(),
+  DATABASE_POOL_MAX: z.coerce.number().int().positive().max(100).default(10),
+  DATABASE_IDLE_TIMEOUT_MS: z.coerce.number().int().nonnegative().default(30000),
+  DATABASE_CONNECTION_TIMEOUT_MS: z.coerce.number().int().positive().default(5000),
 });
 
 export type Environment = z.infer<typeof envSchema>;

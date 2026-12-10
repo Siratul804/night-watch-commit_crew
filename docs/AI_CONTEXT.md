@@ -1334,13 +1334,15 @@ Official source: fixture and Rule Language §1.7 example.
 
 ## 17. Implementation Status
 
-**Current repository status:** Initial foundation implemented.
+**Current repository status:** Initial foundation and PostgreSQL connection layer implemented.
 
 - Node.js, TypeScript strict mode, Fastify, Zod, PostgreSQL client, Vitest, ESLint, and Prettier are configured.
 - `GET /health` is implemented.
 - `POST /decide` is registered with a temporary HTTP 501 implementation.
 - App creation is separated from network startup for test use.
 - PostgreSQL is registered as a Fastify plugin.
+- PostgreSQL pool configuration and graceful shutdown are implemented.
+- A credential-free connectivity check script is available with `npm run db:check`.
 - Redis is not implemented and should not be introduced initially.
 - Database migrations, route business logic, and event modules remain pending.
 

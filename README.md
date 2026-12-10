@@ -15,7 +15,15 @@ npm install
 npm run dev
 ```
 
-The service listens on `HOST:PORT` and uses `DATABASE_URL`.
+The service listens on `HOST:PORT` and uses `DATABASE_URL`. Pool limits use
+`DATABASE_POOL_MAX`, `DATABASE_IDLE_TIMEOUT_MS`, and
+`DATABASE_CONNECTION_TIMEOUT_MS`.
+
+Check PostgreSQL connectivity without starting the HTTP server:
+
+```bash
+npm run db:check
+```
 
 ## Commands
 
