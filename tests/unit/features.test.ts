@@ -342,6 +342,25 @@ it('f.dev_big_60m cannot count a cash-out, even one carrying an unlisted device_
   expect(computeFeature('f.dev_big_60m', [cashOut], ev('TRANSFER'))).toBe(0);
 });
 
+it('includes the current event in exactly the features the table says do', () => {
+  const inclusive = windowed.filter((spec) => spec.current).map((spec) => spec.name);
+
+  expect(inclusive).toEqual([
+    'f.agents_90m',
+    'f.card_max_120m',
+    'f.cp_senders_30m',
+    'f.out_sum_30m_inc',
+    'f.senders_15m',
+    'f.senders_to_cp_60m',
+  ]);
+});
+
+it('f.cust_amt_60m skips logins, even one carrying an unlisted amount', () => {
+  const history = [ev('LOGIN', 60, { amount: 900 }), ev('TRANSFER', 30, { amount: 100 })];
+
+  expect(computeFeature('f.cust_amt_60m', history, ev('TRANSFER'))).toBe(100);
+});
+
 describe('latest values', () => {
   it('takes the latest by seq, and is missing if that one has no memo', () => {
     const history = [ev('TRANSFER', 600, { memo: 'old' }), ev('TRANSFER', 60)];

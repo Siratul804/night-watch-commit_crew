@@ -56,6 +56,7 @@ export interface SessionState {
   holdCapacityPerHour: number;
   ruleset: Ruleset;
   compiledRules: unknown;
+  nextSeq: number;
 }
 
 /** Locks the session row until commit, so one night's events are applied one at a time. */
@@ -68,14 +69,16 @@ export async function lockSession(
     ruleset: Ruleset;
     ruleset_status: string;
     compiled_rules: unknown;
+    next_seq: string;
   }>(
-    `SELECT hold_capacity_per_hour, ruleset, ruleset_status, compiled_rules
+    `SELECT hold_capacity_per_hour, ruleset, ruleset_status, compiled_rules, next_seq
      FROM sessions WHERE session_id = $1 FOR UPDATE`,
     [sessionId],
   );
   const row = result.rows[0];
   return (
     row && {
+      nextSeq: Number(row.next_seq),
       holdCapacityPerHour: Number(row.hold_capacity_per_hour),
       ruleset: row.ruleset,
       compiledRules: row.ruleset_status === 'ACCEPTED' ? row.compiled_rules : null,
@@ -84,7 +87,7 @@ export async function lockSession(
 }
 
 export async function findEvent(
-  client: PoolClient,
+  client: Pick<PoolClient, 'query'>,
   sessionId: string,
   seq: number,
 ): Promise<StoredEvent | undefined> {

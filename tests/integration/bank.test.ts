@@ -85,6 +85,7 @@ describe.skipIf(!connectionString)('banking (needs TEST_DATABASE_URL)', () => {
     const sid = id(name);
     const start = sessionStart(sid);
     start.config.hold_capacity_per_hour = capacity;
+    start.config.rules.rules = []; // outcomes come from the test evaluator
     start.config.accounts.push({ account_id: 'A-200', customer_id: 'C-200', balance: 500 });
     expect((await send(start)).status).toBe(200);
     return sid;
