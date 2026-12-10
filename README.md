@@ -1,3 +1,38 @@
-# night-watch
+# Night Watch
 
-Placeholder README.
+Mission 01 API foundation for the RUET CSE Fest 2K27 AI Hackathon.
+
+## Requirements
+
+- Node.js 24 or compatible
+- PostgreSQL
+
+## Local setup
+
+```bash
+cp .env.example .env
+npm install
+npm run dev
+```
+
+The service listens on `HOST:PORT` and uses `DATABASE_URL`.
+
+## Commands
+
+```bash
+npm run dev
+npm run build
+npm start
+npm test
+npm run test:watch
+npm run typecheck
+npm run lint
+npm run format:check
+```
+
+## Endpoints
+
+- `GET /health` returns `{"status":"ok"}`
+- `POST /decide` is registered with a temporary HTTP 501 response until event processing is implemented
+
+Read `docs/AI_CONTEXT.md` before changing or extending the implementation.
