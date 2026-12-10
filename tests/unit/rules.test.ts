@@ -238,6 +238,34 @@ describe('compiler: wording conventions', () => {
     expect(when(text)).toBeUndefined();
   });
 
+  const before = (minutes: number) => `in the ${String(minutes)} minutes before this one`;
+
+  it.each([
+    [`number of different MFS agents used by this account ${before(90)}`, 'f.agents_90m'],
+    [`total amount of transfers and logins by this customer ${before(60)}`, 'f.cust_amt_60m'],
+    [
+      `number of transfers or MFS cash-outs of 10000 Taka or more on this device ${before(60)}`,
+      'f.dev_big_60m',
+    ],
+    [`sum of transfers to new payees from this account ${before(90)}`, 'f.out_new_sum_90m'],
+    [`largest card payment on this card ${before(120)}`, 'f.card_max_120m'],
+    [`number of different accounts sending transfers to this payee ${before(15)}`, 'f.senders_15m'],
+    [
+      `number of different accounts sending transfers to this payee ${before(60)}, counting this one`,
+      'f.senders_to_cp_60m',
+    ],
+  ])('names the feature for: %s', (words, fact) => {
+    expect(when(`the ${words} is at least 2`)).toEqual(leaf(fact, 'gte', 2));
+  });
+
+  it('refuses "counting this one" for a feature that excludes the current event', () => {
+    expect(
+      when(
+        `the number of card payments on this card ${before(10)}, counting this one, is 2 or more`,
+      ),
+    ).toBeUndefined();
+  });
+
   it('requires a decision, a reason and a stop statement', () => {
     expect(compileText(`If ${a}, then hold it with no fraud reason.`)).toBeUndefined();
     expect(compileText(`If ${a}, then hold it, and keep checking the rest.`)).toBeUndefined();

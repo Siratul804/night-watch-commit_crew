@@ -1,39 +1,95 @@
 import type { PoolClient } from 'pg';
+import type { BankEvent } from '../events/schemas.js';
+import type { StoredEvent, StoredResponse } from './session.repository.js';
 
-export async function findBuffered(
-  client: PoolClient,
-  sessionId: string,
-  seq: number,
-): Promise<Record<string, unknown> | undefined> {
-  const result = await client.query<{ payload: Record<string, unknown> }>(
-    'SELECT payload FROM buffered_events WHERE session_id = $1 AND seq = $2',
-    [sessionId, seq],
-  );
-  return result.rows[0]?.payload;
+export interface Slots {
+  stored: Map<number, StoredEvent>;
+  buffered: Map<number, unknown>;
+  knownAccounts: Set<string>;
 }
 
+/**
+ * Everything needed to place a batch of deliveries, in one round trip. Must follow the session lock
+ * in a separate statement, so it sees what the previous holder committed.
+ */
+export async function inspectSlots(
+  client: PoolClient,
+  sessionId: string,
+  seqs: number[],
+  accountIds: string[],
+): Promise<Slots> {
+  const result = await client.query<{
+    kind: 'stored' | 'buffered' | 'account';
+    seq: string | null;
+    payload: unknown;
+    response_status: number;
+    response_body: object;
+    account_id: string;
+  }>(
+    `SELECT 'stored' AS kind, seq, payload, response_status, response_body, NULL AS account_id
+     FROM events WHERE session_id = $1 AND seq = ANY($2::bigint[])
+     UNION ALL
+     SELECT 'buffered', seq, payload, NULL, NULL, NULL FROM buffered_events WHERE session_id = $1
+     UNION ALL
+     SELECT 'account', NULL, NULL, NULL, NULL, account_id
+     FROM accounts WHERE session_id = $1 AND account_id = ANY($3)`,
+    [sessionId, seqs, accountIds],
+  );
+  const slots: Slots = { stored: new Map(), buffered: new Map(), knownAccounts: new Set() };
+  for (const row of result.rows) {
+    if (row.kind === 'account') slots.knownAccounts.add(row.account_id);
+    else if (row.kind === 'buffered') slots.buffered.set(Number(row.seq), row.payload);
+    else {
+      slots.stored.set(Number(row.seq), {
+        payload: row.payload,
+        response: { status: row.response_status, body: row.response_body },
+      });
+    }
+  }
+  return slots;
+}
+
+/** Buffers future events and starts the gap timer if it is not already running. */
 export async function insertBuffered(
   client: PoolClient,
   sessionId: string,
-  seq: number,
-  payload: unknown,
+  events: Map<number, unknown>,
 ): Promise<void> {
-  await client.query('INSERT INTO buffered_events (session_id, seq, payload) VALUES ($1, $2, $3)', [
-    sessionId,
-    seq,
-    JSON.stringify(payload),
-  ]);
+  await client.query(
+    `WITH buffered AS (
+       INSERT INTO buffered_events (session_id, seq, payload)
+       SELECT $1, * FROM unnest($2::bigint[], $3::text[]::json[])
+     )
+     UPDATE sessions SET gap_started_at = COALESCE(gap_started_at, clock_timestamp())
+     WHERE session_id = $1`,
+    [sessionId, [...events.keys()], [...events.values()].map((value) => JSON.stringify(value))],
+  );
 }
 
-/** Removes the processed event and moves the night on. */
-export async function advance(client: PoolClient, sessionId: string, seq: number): Promise<void> {
-  await client.query('DELETE FROM buffered_events WHERE session_id = $1 AND seq = $2', [
-    sessionId,
-    seq,
-  ]);
+/** Stores a processed event with its response and moves the night on. */
+export async function complete(
+  client: PoolClient,
+  event: BankEvent,
+  payload: unknown,
+  response: StoredResponse,
+): Promise<void> {
   await client.query(
-    'UPDATE sessions SET next_seq = $2, gap_started_at = NULL WHERE session_id = $1',
-    [sessionId, seq + 1],
+    `WITH stored AS (
+       INSERT INTO events (session_id, seq, type, ts, payload, response_status, response_body)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+     ), unbuffered AS (
+       DELETE FROM buffered_events WHERE session_id = $1 AND seq = $2
+     )
+     UPDATE sessions SET next_seq = $2::bigint + 1, gap_started_at = NULL WHERE session_id = $1`,
+    [
+      event.session_id,
+      event.seq,
+      event.type,
+      event.ts,
+      JSON.stringify(payload),
+      response.status,
+      JSON.stringify(response.body),
+    ],
   );
 }
 
@@ -51,15 +107,17 @@ export async function updateGapTimer(client: PoolClient, sessionId: string): Pro
 const GAP_EXPIRED = `clock_timestamp() >=
   gap_started_at + gap_timeout_ms::double precision * interval '1 millisecond'`;
 
-export async function isGapExpired(
+/** The missing seq whose gap has timed out, if any. */
+export async function overdueSeq(
   client: Pick<PoolClient, 'query'>,
   sessionId: string,
-): Promise<boolean> {
-  const result = await client.query<{ expired: boolean | null }>(
-    `SELECT ${GAP_EXPIRED} AS expired FROM sessions WHERE session_id = $1`,
+): Promise<number | undefined> {
+  const result = await client.query<{ next_seq: string }>(
+    `SELECT next_seq FROM sessions WHERE session_id = $1 AND ${GAP_EXPIRED}`,
     [sessionId],
   );
-  return result.rows[0]?.expired === true;
+  const row = result.rows[0];
+  return row && Number(row.next_seq);
 }
 
 /** Gives up every missing seq before the earliest waiting event. */

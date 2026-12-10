@@ -30,15 +30,6 @@ function respond(accountId: string, outcome: RuleOutcome, balanceAfter: number):
   };
 }
 
-/** Whether every account the event moves money on belongs to this night. */
-export async function hasKnownAccounts(client: PoolClient, event: MoneyEvent): Promise<boolean> {
-  const receiver = receiverOf(event);
-  for (const accountId of [event.account_id, ...(receiver === null ? [] : [receiver])]) {
-    if (!(await repository.findAccount(client, event.session_id, accountId))) return false;
-  }
-  return true;
-}
-
 /**
  * Decides a new money event and applies its effect. Must run inside the transaction that holds the
  * session lock and stores the returned response.
@@ -50,7 +41,10 @@ export async function processMoneyEvent(
   event: MoneyEvent,
 ): Promise<StoredResponse> {
   const { session_id: sessionId, seq, account_id: accountId, amount } = event;
-  const account = await repository.findAccount(client, sessionId, accountId);
+  // UNRESOLVED U15: capacity is keyed by date and hour.
+  // Timestamps are always +06:00, so this prefix is the Dhaka date and hour.
+  const dhakaHour = event.ts.slice(0, 13);
+  const account = await repository.findAccount(client, sessionId, accountId, dhakaHour);
   if (!account) throw new Error('Account disappeared inside its session lock');
 
   const entry = { sessionId, seq, accountId };
@@ -70,14 +64,11 @@ export async function processMoneyEvent(
     );
   }
 
-  // UNRESOLVED U15: capacity is keyed by date and hour.
-  // Timestamps are always +06:00, so this prefix is the Dhaka date and hour.
-  const dhakaHour = event.ts.slice(0, 13);
   const outcome = await decideMoneyOut({
     amount,
     frozen: account.frozen,
     available: account.available,
-    holdsThisHour: await repository.countHolds(client, sessionId, dhakaHour),
+    holdsThisHour: account.holdsThisHour,
     holdCapacity: session.holdCapacityPerHour,
     evaluate: async () => {
       const { ruleset, compiledRules: compiled } = session;

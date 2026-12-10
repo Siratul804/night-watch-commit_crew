@@ -121,6 +121,46 @@ describe.skipIf(!connectionString)('sequencing and verdicts (needs TEST_DATABASE
     expect(await balances(sid)).toEqual([79800, 500]);
   });
 
+  it('applies each event once when a batch holds duplicates and a changed copy', async () => {
+    const sid = await night('batch-dup', 5000);
+    const copies = [5, 4, 5, 3, 4, 3].map((seq) => send(transfer(sid, seq, 100)));
+    await sleep(600);
+    const changed = send(transfer(sid, 4, 999));
+    const first = [send(transfer(sid, 2, 100)), send(transfer(sid, 2, 100))];
+
+    expect((await changed).body).toEqual({ error: 'PAYLOAD_MISMATCH' });
+    const replies = await Promise.all([...copies, ...first]);
+    expect(replies.map((r) => r.body['balance_after'])).toEqual([
+      79600, 79700, 79600, 79800, 79700, 79800, 79900, 79900,
+    ]);
+    expect(await balances(sid)).toEqual([79600, 500]);
+    expect(await rows('SELECT seq FROM events WHERE session_id = $1', sid)).toHaveLength(5);
+  });
+
+  it('leaves nothing behind when a batch fails, then applies it on redelivery', async () => {
+    const sid = await night('batch-fail', 6000);
+    const trigger = `fail_batch_${String(process.pid)}`;
+    await app.database.query(`
+      CREATE FUNCTION ${trigger}() RETURNS trigger LANGUAGE plpgsql
+        AS $$ BEGIN RAISE EXCEPTION 'forced failure'; END $$;
+      CREATE TRIGGER ${trigger} BEFORE INSERT ON events FOR EACH ROW
+        WHEN (NEW.session_id = '${sid}' AND NEW.seq = 3) EXECUTE FUNCTION ${trigger}();`);
+
+    const third = send(transfer(sid, 3, 100));
+    try {
+      await sleep(600);
+      expect((await send(transfer(sid, 2, 100))).status).toBe(500);
+      expect(await balances(sid)).toEqual([80000, 500]);
+      expect(await rows('SELECT seq FROM events WHERE session_id = $1', sid)).toHaveLength(1);
+    } finally {
+      await app.database.query(`DROP FUNCTION ${trigger}() CASCADE`);
+    }
+
+    expect((await send(transfer(sid, 2, 100))).body).toMatchObject({ balance_after: 79900 });
+    expect((await third).body).toMatchObject({ balance_after: 79800 });
+    expect(await balances(sid)).toEqual([79800, 500]);
+  });
+
   it('compares documented fields only', async () => {
     const sid = await night('compare');
     const event = transfer(sid, 2, 100);

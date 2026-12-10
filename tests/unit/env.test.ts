@@ -27,7 +27,7 @@ describe('readEnvironment', () => {
   it('applies defaults when only DATABASE_URL is set', () => {
     expect(readEnvironment({ DATABASE_URL })).toEqual({
       NODE_ENV: 'development',
-      HOST: '127.0.0.1',
+      HOST: '0.0.0.0',
       PORT: 3000,
       DATABASE_URL,
       DATABASE_POOL_MAX: 10,

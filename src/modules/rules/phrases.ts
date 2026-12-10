@@ -96,6 +96,8 @@ interface Windowed {
   /** Window → feature. Windows not listed are undefined features, which read as missing. */
   names: Record<number, string>;
   stem: string;
+  /** Features used when the text says the current event counts. */
+  inclusive?: Record<number, string>;
 }
 
 const same = (key: string) => `(?:from|of|on|by|to|for) (?:the same|this) ${key}`;
@@ -111,6 +113,7 @@ export const windowed: Windowed[] = [
   {
     words: `(?:total amount|sum) of (?:earlier )?outgoing payments? ${same('account')}`,
     stem: 'f.out_sum',
+    inclusive: { 30: 'f.out_sum_30m_inc' },
     names: named('f.out_sum', [15, 30, 60, 90]),
   },
   {
@@ -121,7 +124,8 @@ export const windowed: Windowed[] = [
   {
     words: `largest card payment ${same('card')}`,
     stem: 'f.card_max',
-    names: { 30: 'f.card_max_30m' },
+    names: { 30: 'f.card_max_30m', 120: 'f.card_max_120m' },
+    inclusive: { 120: 'f.card_max_120m' },
   },
   {
     words: `number of (?:earlier )?card payments of 100 taka or less ${same('card')}`,
@@ -172,7 +176,29 @@ export const windowed: Windowed[] = [
   {
     words: `number of different accounts (?:that )?(?:sent|sending) transfers to (?:the same|this) payee`,
     stem: 'f.payers',
-    names: { 60: 'f.payers_60m' },
+    names: { 15: 'f.senders_15m', 30: 'f.cp_senders_30m', 60: 'f.payers_60m' },
+    inclusive: { 15: 'f.senders_15m', 30: 'f.cp_senders_30m', 60: 'f.senders_to_cp_60m' },
+  },
+  {
+    words: `number of different mfs agents (?:used )?${same('account')}`,
+    stem: 'f.agents',
+    names: { 90: 'f.agents_90m' },
+    inclusive: { 90: 'f.agents_90m' },
+  },
+  {
+    words: `(?:total amount|sum) of (?:earlier )?transfers (?:and|or) logins ${same('customer')}`,
+    stem: 'f.cust_amt',
+    names: { 60: 'f.cust_amt_60m' },
+  },
+  {
+    words: `number of (?:earlier )?transfers (?:and|or) mfs cash-outs of 10000 taka or more ${same('device')}`,
+    stem: 'f.dev_big',
+    names: { 60: 'f.dev_big_60m' },
+  },
+  {
+    words: `(?:total amount|sum) of (?:earlier )?transfers to new payees ${same('account')}`,
+    stem: 'f.out_new_sum',
+    names: { 90: 'f.out_new_sum_90m' },
   },
 ];
 
