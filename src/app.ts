@@ -1,28 +1,32 @@
 import Fastify, { type FastifyInstance } from 'fastify';
+import type { PoolConfig } from 'pg';
+import { type EvaluateRules, noMatchEvaluator } from './modules/bank/rule-evaluator.js';
+import {
+  type CompileRuleset,
+  compileRuleset as defaultCompileRuleset,
+} from './modules/sessions/ruleset.js';
 import { databasePlugin } from './plugins/database.js';
 import { decideRoute } from './routes/decide.route.js';
 import { healthRoute } from './routes/health.route.js';
 
 export interface AppOptions {
-  databaseUrl: string;
-  databasePoolMax?: number;
-  databaseIdleTimeoutMs?: number;
-  databaseConnectionTimeoutMs?: number;
+  database: PoolConfig;
+  logger?: boolean;
+  compileRuleset?: CompileRuleset;
+  evaluateRules?: EvaluateRules;
 }
 
 export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   const app = Fastify({
-    logger: true,
+    logger: options.logger ?? true,
   });
 
-  await app.register(databasePlugin, {
-    connectionString: options.databaseUrl,
-    poolMax: options.databasePoolMax,
-    idleTimeoutMillis: options.databaseIdleTimeoutMs,
-    connectionTimeoutMillis: options.databaseConnectionTimeoutMs,
-  });
+  await app.register(databasePlugin, options.database);
   await app.register(healthRoute);
-  await app.register(decideRoute);
+  await app.register(decideRoute, {
+    compileRuleset: options.compileRuleset ?? defaultCompileRuleset,
+    evaluateRules: options.evaluateRules ?? noMatchEvaluator,
+  });
 
   return app;
 }

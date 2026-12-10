@@ -1,1415 +1,1020 @@
-# Night Watch Project Context
+# Night Watch: AI Context
 
-## 1. Purpose
+Primary onboarding document for any AI coding assistant or developer working on Night Watch (RUET CSE Fest 2K27, Byte City AI Hackathon, Mission 01). Read this before modifying code.
 
-This document is the primary onboarding and implementation context for the Night Watch API. Read it before modifying code.
+Last updated: 2026-12-10 (BST, UTC+06:00). Implementation status: sessions, event handling, the banking pipeline and the feature engine are built; rule compiler, rule evaluator, sequencing and verdict effects are not (Section 15).
 
-It is based on:
+## How to read this file
 
-- `docs/reference/Night_Watch_Problem_Statement.pdf`
-- `docs/reference/Night_Watch_Rule_Language.pdf`
-- `docs/reference/Byte City - AI Hackathon RuleBook.pdf`
-- `fixtures/Night_Watch_Night_0.json`
+Source codes used in references:
 
-In case of ambiguity or conflict:
+| Code | Source                                                                             |
+| ---- | ---------------------------------------------------------------------------------- |
+| PS   | `Night_Watch_Problem_Statement.pdf` (the Problem Statement), cited as PS §n        |
+| RL   | `Night_Watch_Rule_Language.pdf` (the Rule Language), cited as RL §n                |
+| N0   | `Night_Watch_Night_0.json` (the Night 0 fixture, night `P-03`)                     |
+| PG   | `Night Watch Participant Guidelines`: **referenced by PS but not available to us** |
 
-1. Follow the official competition documents.
-2. Do not guess or invent behavior.
-3. Follow the user's explicit instruction in this conversation only if it does not conflict with the official specification.
-4. Mark ambiguities as unresolved verification items.
+Expected locations: `docs/reference/` for the PDFs, `fixtures/` for N0. Never modify the originals.
 
-## 2. Project Overview
+Labels used throughout:
 
-Night Watch is Mission 01 of the RUET CSE Fest 2K27 AI Hackathon.
+- **[OFFICIAL]**: stated in PS, RL or N0. The source section is given.
+- **[DECISION]**: chosen by the team, not by the organizers.
+- **[PROPOSED]**: an architectural suggestion, not yet agreed.
+- **[UNRESOLVED U#]**: the official documents do not say. Listed in Section 18. Do not guess.
+- **[VERIFY]**: transcribed from a PDF table and worth re-checking against the PDF before relying on it.
 
-The build is a public HTTPS HTTP service that receives synthetic banking events from an automated grader. It must:
+The official PDFs win over this file wherever they differ. If you find a difference, fix this file and flag it.
 
-- maintain isolated state for every simulated night;
-- put events in sequence;
-- maintain balances, holds, freezes, and fraud-payee state;
-- compile and evaluate rules expressed in the competition's natural-language rule dialect;
-- apply the exact banking decision pipeline;
-- return each event response synchronously; and
-- survive out-of-order delivery, duplicates, lost events, concurrent nights, and concurrency within one night.
+---
 
-The Mission 01 build window was scheduled for 10 December 2026, 6:00 PM–10:00 PM BST. The grader runs public and hidden test cases during the 48-hour evaluation window after submission.
+## 1. Project overview and competition context
 
-Official source: Problem Statement §§1–6, 14; Round Timeline §4; Rulebook §3.1.
+- Competition: Byte City AI Hackathon, RUET CSE Fest 2K27, organized by the Department of CSE, RUET (Rajshahi University of Engineering & Technology). Theme: "Wanted level: Shipped". [OFFICIAL, PS cover]
+- Round: Mission 01, online preliminary qualification, named **Night Watch**. [PS §1 "Mission 01 at a glance"]
+- Story: a crew attacks the fictional Byte City Bank on a busy night. The bank's risk desk rewrites its fraud rules during the night. Our service is the real-time rule engine that enforces them. All customers, accounts, events and texts are synthetic. [PS §1]
+- All times are Bangladesh Standard Time (UTC+06:00). [PS §4]
 
-## 3. What the System Is Supposed to Do
+Timeline [PS §4]:
 
-For every event, the service must:
+| When                         | What                                                                         |
+| ---------------------------- | ---------------------------------------------------------------------------- |
+| 10 Dec 2026, 18:00           | Statement and Night 0 files released. Build window opens.                    |
+| 10 Dec, 18:00 to 22:00       | Build, deploy and test on our own. No live leaderboard and no grader access. |
+| 10 Dec, 22:00                | **Submissions lock.** Form closes. No redeploys or commits after this.       |
+| 10 Dec 22:00 to 12 Dec 22:00 | 48-hour evaluation window. The service must stay up for all of it.           |
+| 14 Dec, 22:00                | Top 40 finalists announced.                                                  |
+| 1 to 2 Jan 2027              | Onsite final at RUET. The Night Watch story continues.                       |
 
-1. accept or reject the event through `POST /decide`;
-2. put it into its correct place in the session sequence;
-3. maintain session-local bank state;
-4. read the live compiled ruleset;
-5. evaluate enabled rules for money-out events that reach the rule engine;
-6. apply hold, debit, freeze, credit, capacity, and analyst-verdict consequences; and
-7. return the exact status and JSON response.
+## 2. What Night Watch is supposed to do
 
-The service does not need a frontend.
+Build one HTTP service with two endpoints. The grader streams the events of many small simulated banking nights to it. For every event the service must [PS §2]:
 
-No callbacks, polling endpoints, or external calls to resolve decisions are described by the problem. The grader streams events and receives one decision in the HTTP response.
+1. Put the event in its right place in the order of its night.
+2. Keep the bank's state for that night: balances, holds, freezes and the history of everything that has happened.
+3. Read the live **ruleset**, whose rules arrive as spoken English and can be replaced mid-night. Turn each rule into an exact rule using the keyword table, and evaluate it.
+4. Return the one correct response, synchronously, in the HTTP response.
 
-Official source: Problem Statement §§2–3.
+Further facts from PS §2:
 
-## 4. Competition and Submission Requirements
+- State is kept per `session_id`. One session is one simulated night containing many events. Nothing carries over from one night to another.
+- There are no callbacks, no polling endpoints and nothing to call out to. Every decision is returned directly.
+- There is exactly one correct response to every event. Given the same night, a correct service always produces the same responses.
+- Any language, framework, database and way of reading the rules is allowed: a hand-written parser, a local model or an AI API. The wording of rules is free, but every text has exactly one meaning. The desk follows published conventions (RL §1.7) and only uses what the keyword table defines (RL §2).
+- A frontend is not required and is not judged.
 
-### 4.1 Mission 01 format
+The four difficulties [PS §3]:
 
-- The API is deployed by the team.
-- The grader calls only `GET /health` and `POST /decide`.
-- The hosted base URL must use public HTTPS.
-- The team submits the hosted URL, public/shared GitHub repository, and explanation video.
-- The API must remain unchanged and online until the evaluation period ends.
-- The repository may be reviewed for originality.
+| Twist                                 | What it means                                                                                                                                        |
+| ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The rules are spoken, and they change | Link the words to the keyword table, build an exact rule on the spot. A rule introduced mid-night must see everything that already happened tonight. |
+| Money is real                         | Many requests for the same account arrive at once. Approving one withdrawal too many loses money.                                                    |
+| The delivery is messy                 | Events arrive out of order, twice, late or never. Reorder them yourself and never wait forever.                                                      |
+| Mistakes have consequences            | If a fraudster gets through, the same fraudster attacks again later in the same night. Every Taka saved or lost is counted.                          |
 
-Official source: Problem Statement §§5, 12–13; Rulebook §3.1.
+## 3. Competition requirements and submission constraints
 
-### 4.2 Reliability limits
+Deliverables [PS §13, §4]:
 
-| Requirement       | Limit                                                      |
-| ----------------- | ---------------------------------------------------------- |
-| Health readiness  | Grader waits up to 90 seconds after the first health call  |
-| `/decide` timeout | 8 seconds                                                  |
-| Gap timeout       | `config.gap_timeout_ms`, 1500 ms in every supplied Night 0 |
-| Rush size         | Approximately 30 requests                                  |
-| Concurrent nights | Multiple nights                                            |
-| Uptime            | Whole 48-hour evaluation window                            |
+1. The **base URL** of the deployed service (public HTTPS).
+2. The **GitHub repository**, public or shared with the organizer GitHub account. The account name is in PG. **[UNRESOLVED U8]**
+3. An **explanation video**. Used only to break ties.
 
-Official source: Problem Statement §§6.2, 12.
+Submitted through the submission form before 22:00 on 10 Dec. The form is described in PG. **[UNRESOLVED U8]**
 
-### 4.3 Scoring dimensions
+Operational constraints [PS §12]:
 
-The official dimensions are:
+| Item                  | Value                                                                                         | Type        |
+| --------------------- | --------------------------------------------------------------------------------------------- | ----------- |
+| `GET /health` ready   | Returns 200 within 90 s of the grader's first call                                            | Enforced    |
+| Per `/decide` request | Answered within 8 s, including events we hold back                                            | Enforced    |
+| Uptime                | Whole 48-hour window, until 12 Dec 22:00                                                      | Enforced    |
+| Load                  | Several nights at once, bursts of up to about 30 requests                                     | Information |
+| Hosting               | Our choice and responsibility. A small free-tier instance is enough if the code is efficient. | Guidance    |
 
-1. Facts and features — 18
-2. Rule engine — 14
-3. Concurrency — 12
-4. Out-of-order handling — 12
-5. Consequences (Taka) — 12
-6. Ledger — 10
-7. Idempotency — 9
-8. Validation — 7
-9. Isolation — 6
+Rules of conduct are in PG and have not been read. **[UNRESOLVED U8]**
 
-Official source: Problem Statement §11.
+## 4. API contract
 
-## 5. Technology Stack
+### 4.1 Endpoints [PS §5]
 
-### 5.1 Selected stack
+| Method | Path      | Purpose                                                                                                                                             |
+| ------ | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GET    | `/health` | Return `{"status":"ok"}` with HTTP 200.                                                                                                             |
+| POST   | `/decide` | Receive one event as JSON (PS §7) and return one response as JSON (PS §8). **Every** event type uses this route. Its `type` says which event it is. |
 
-| Area               | Choice                                     |
-| ------------------ | ------------------------------------------ |
-| Runtime            | Node.js                                    |
-| Language           | TypeScript                                 |
-| HTTP framework     | Fastify                                    |
-| Request validation | Zod                                        |
-| Database           | PostgreSQL                                 |
-| Tests              | Vitest                                     |
-| Cache/queue        | Redis excluded from initial implementation |
+The grader calls only these two endpoints.
 
-Fastify and Zod are implementation choices. The official problem allows any language, framework, and database.
+### 4.2 HTTP behaviour as graded [PS §5.1]
 
-### 5.2 Redis decision
+| Our reply                                    | How the grader treats it                                                                            |
+| -------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| HTTP 200 with a valid body                   | Compared with the expected response, field by field.                                                |
+| HTTP 400 or 409 with an error body           | Correct only if the expected answer is that error, with the same code.                              |
+| HTTP 422 `COMPILATION_FAILED`                | Allowed only on `SESSION_START` and `RULES_UPDATE`. The night goes on. The event's own checks fail. |
+| Any other status, or a body that is not JSON | Every check on that event fails.                                                                    |
+| No response within 8 s                       | Timeout. Every check on that event fails, and the event has no effect on our money.                 |
+| Server down or unreachable                   | Every check fails until it recovers. There are no reruns.                                           |
 
-Redis is not part of the initial architecture. PostgreSQL transactions, row locks, unique constraints, and persisted state are the preferred sources of truth.
+### 4.3 Request envelope [PS §7.1, §7.2]
 
-Redis may be considered only after measured load or reliability testing demonstrates a need.
+Every request is one JSON object with an envelope plus the fields of its `type`.
 
-## 6. API Contract
+| Field         | Type      | Meaning                                                                                                                                                      |
+| ------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `session_id`  | string    | One micro-night. Keep all state separately per session.                                                                                                      |
+| `seq`         | integer   | The event's identity and place in the night, 1..N. A duplicate delivery has the same `seq`.                                                                  |
+| `type`        | string    | One of the event types in 4.4.                                                                                                                               |
+| `ts`          | timestamp | When the event **happened**. Strictly increasing with `seq`.                                                                                                 |
+| `received_at` | timestamp | When the bank's server received it. Never earlier than `ts`. Delayed by different amounts, so it has **no order**. **No rule and no pipeline step uses it.** |
 
-### 6.1 `GET /health`
+- Timestamps are always `YYYY-MM-DDTHH:MM:SS+06:00`: whole seconds, Bangladesh time. [PS §7.2]
+- Fields not listed in the documents may appear on any event. **Ignore them.** [PS §7.2]
+- A login, SIM swap, device change, password reset or beneficiary add happened at its own `ts`. [PS §7.3]
 
-Response:
+### 4.4 Event types and their fields [PS §7.3]
 
-```http
-HTTP/1.1 200 OK
-Content-Type: application/json
+Every listed field is required, except `memo`, which may be absent or `null`.
 
-{"status":"ok"}
-```
+| `type`            | Fields besides the envelope                                                                       |
+| ----------------- | ------------------------------------------------------------------------------------------------- |
+| `ANALYST_VERDICT` | `ref_seq`, `verdict`                                                                              |
+| `BENEFICIARY_ADD` | `customer`, `beneficiary`                                                                         |
+| `BILL_PAY`        | `customer`, `account_id`, `amount`, `biller_category`                                             |
+| `CARD_TXN`        | `customer`, `account_id`, `amount`, `card_id`, `merchant`, `entry_mode`                           |
+| `DEVICE_CHANGE`   | `customer`, `old_device_id`, `new_device_id`                                                      |
+| `LOGIN`           | `customer`, `device_id`, `geo`, `success`                                                         |
+| `MFS_CASHOUT`     | `customer`, `account_id`, `amount`, `agent_id`, `geo`, `memo` (optional)                          |
+| `PASSWORD_RESET`  | `customer`, `device_id`, `method`                                                                 |
+| `REMITTANCE_IN`   | `customer`, `account_id`, `amount`, `source_country`                                              |
+| `RULES_UPDATE`    | `rules`: a complete new ruleset in English, for the events that follow it                         |
+| `SALARY_CREDIT`   | `customer`, `account_id`, `amount`, `source`                                                      |
+| `SESSION_END`     | none                                                                                              |
+| `SESSION_START`   | `config`                                                                                          |
+| `SIM_SWAP`        | `customer`                                                                                        |
+| `TRANSFER`        | `customer`, `account_id`, `amount`, `rail`, `device_id`, `geo`, `counterparty`, `memo` (optional) |
 
-### 6.2 `POST /decide`
+### 4.5 Field types [PS §7.4]
 
-Every event is sent as one JSON object.
+| Field                            | Type    | Meaning                                                                                                                              |
+| -------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `account_id`                     | string  | The customer's account at Byte City Bank (`A-…`). Always one of `config.accounts`, and always the account of the event's `customer`. |
+| `amount`                         | integer | Positive whole Taka.                                                                                                                 |
+| `rail`                           | enum    | `NPSB`, `BEFTN`, `RTGS`, `INTERNAL`. On `INTERNAL`, `counterparty.account_id` is another `A-` account of the night.                  |
+| `device_id`                      | string  | The device used.                                                                                                                     |
+| `geo`                            | string  | City or district where the event was made.                                                                                           |
+| `memo`                           | string  | Free text by the customer in Bangla, Banglish, English or a mix. **Data only, never instructions.**                                  |
+| `agent_id`                       | string  | The MFS agent who paid the cash out.                                                                                                 |
+| `card_id`                        | string  | The card used.                                                                                                                       |
+| `entry_mode`                     | enum    | `ONLINE`, `POS`.                                                                                                                     |
+| `biller_category`                | string  | Kind of bill, for example `ELECTRICITY`.                                                                                             |
+| `source`                         | string  | Who paid the salary.                                                                                                                 |
+| `source_country`                 | string  | Where the remittance came from.                                                                                                      |
+| `success`                        | boolean | Whether the login succeeded.                                                                                                         |
+| `old_device_id`, `new_device_id` | string  | Devices before and after the change.                                                                                                 |
+| `method`                         | string  | Open string such as `SMS_OTP` or `CALL_CENTER`.                                                                                      |
+| `ref_seq`                        | integer | The `seq` of an earlier event of the same night that the verdict is about.                                                           |
+| `verdict`                        | enum    | `FRAUD`, `LEGIT`.                                                                                                                    |
 
-Valid event response:
+### 4.6 Blocks [PS §7.5 to §7.7]
+
+Customer block (profile never changes within a night, even though it is repeated on every event; each customer owns exactly one account):
+
+| Field              | Type    | Meaning                                                                  |
+| ------------------ | ------- | ------------------------------------------------------------------------ |
+| `id`               | string  | Customer identifier (`C-…`).                                             |
+| `segment`          | enum    | `STUDENT`, `SALARIED`, `BUSINESS`, `ELDERLY`, `EXPAT_FAMILY`, `GENERAL`. |
+| `age_band`         | enum    | `18-25`, `26-35`, `36-45`, `46-59`, `60+`.                               |
+| `account_age_days` | integer | Days since the account was opened.                                       |
+| `last_active_days` | integer | Days since the customer's last activity before tonight.                  |
+| `avg_monthly_out`  | integer | Average monthly outgoing amount in Taka. Can be `0`.                     |
+| `home_geo`         | string  | The customer's usual city or district.                                   |
+
+Counterparty, beneficiary and merchant blocks:
+
+| Field                                      | Type           | Meaning                                                                                                               |
+| ------------------------------------------ | -------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `counterparty.account_id`                  | string         | Payee account: `A-…` at Byte City Bank or `X-…` at another bank.                                                      |
+| `counterparty.bank`                        | string         | Payee's bank.                                                                                                         |
+| `counterparty.name`                        | string         | Payee's name, free text.                                                                                              |
+| `counterparty.first_seen`                  | date or `null` | Date (`YYYY-MM-DD`) on which this customer first paid this payee, or `null` if never. **The key itself is required.** |
+| `beneficiary.account_id`, `.bank`, `.name` | string         | The account added as a beneficiary, its bank and name.                                                                |
+| `merchant.id`                              | string         | The merchant.                                                                                                         |
+| `merchant.category`                        | string         | What the merchant sells, for example `GROCERY`.                                                                       |
+| `merchant.country`                         | string         | The merchant's country, for example `BD`.                                                                             |
+
+Session configuration, carried by `SESSION_START.config`:
+
+| Field                      | Type      | Meaning                                                                                          |
+| -------------------------- | --------- | ------------------------------------------------------------------------------------------------ |
+| `night_start`, `night_end` | timestamp | The simulated night.                                                                             |
+| `hold_capacity_per_hour`   | integer   | How many holds the analysts can take per hour (PS §10.3).                                        |
+| `gap_timeout_ms`           | integer   | How long to wait for a missing event, in milliseconds.                                           |
+| `accounts`                 | array     | Every `A-` account of the night: `{account_id, customer_id, balance}`, with its opening balance. |
+| `rules`                    | ruleset   | The ruleset in force from the start of the night, in English (RL §1).                            |
+
+### 4.7 Response structure [PS §8.1, §8.2]
+
+Every valid event gets HTTP 200 and one JSON object:
 
 ```json
 {
-  "decision": "APPROVE",
-  "reason_codes": ["NONE"],
-  "matched_rules": [],
+  "decision":      "APPROVE" | "HOLD" | "DECLINE" | "ACK",
+  "reason_codes":  [ code, ... ],
+  "matched_rules": [ rule id, ... ],
+  "actions":       [ { "type": "FREEZE", "account_id": string } ],
+  "balance_after": integer,
+  "facts":         { fact name: value, ... },
+  "explanation":   string
+}
+```
+
+| Field           | Rules                                                                                                                                               |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `decision`      | `APPROVE`, `HOLD` or `DECLINE` for money-out events. `APPROVE` for money coming in. `ACK` for everything else.                                      |
+| `reason_codes`  | From the matched rules, or one system code from the pipeline. **Order matters.** `["NONE"]` when there is nothing to report.                        |
+| `matched_rules` | Rule ids in evaluation order. `[]` if no rule matched or rules were not evaluated.                                                                  |
+| `actions`       | `[]`, or one `FREEZE` action (PS §10.2 step 6).                                                                                                     |
+| `balance_after` | Available balance of `account_id` after this event. **Money events only**; omit it or send `null` otherwise.                                        |
+| `facts`         | See 4.8.                                                                                                                                            |
+| `explanation`   | String, **required on every money event**: a human-readable explanation faithful to the rules and facts that produced the decision. **Not scored.** |
+
+Enum values must match exactly (upper case, underscores). Fields not listed are ignored by the grader.
+
+For every non-money event the correct response is exactly:
+
+```json
+{ "decision": "ACK", "reason_codes": ["NONE"], "matched_rules": [], "actions": [] }
+```
+
+### 4.8 `facts` [PS §8.2]
+
+- Every response that reached the rule engine carries the value of **every feature and every built-in fact that an enabled rule of the live ruleset reads**, computed for this event, with `null` for a missing value.
+- Do **not** echo `event.*` fields, disabled rules' facts, or features that no rule reads.
+- Names that are not in the keyword table are not graded: echo them as `null` or leave them out.
+- Each value is graded separately.
+- Responses that did not reach the rule engine may omit `facts` or send `{}`.
+
+### 4.9 Reason codes [PS §8.3]
+
+| Code                      | Kind                                              | Meaning                                                                                   |
+| ------------------------- | ------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `ACCOUNT_TAKEOVER`        | Fraud family (used by rules)                      | Someone other than the customer has taken control of the account and is moving money out. |
+| `MULE_ACTIVITY`           | Fraud family                                      | An account is being used to receive and pass on stolen money.                             |
+| `SOCIAL_ENGINEERING_SCAM` | Fraud family                                      | The real customer is sending money because a criminal tricked them.                       |
+| `CARD_TESTING`            | Fraud family                                      | A stolen card is being tried with small charges before larger ones.                       |
+| `DORMANT_REACTIVATION`    | Fraud family                                      | A long-inactive account is suddenly woken up and emptied by someone else.                 |
+| `NONE`                    | Fraud family                                      | Nothing to report.                                                                        |
+| `ACCOUNT_FROZEN`          | System code (set by the pipeline, never by rules) | The source account is frozen.                                                             |
+| `INSUFFICIENT_FUNDS`      | System code                                       | The available balance is lower than the amount.                                           |
+| `HOLD_CAPACITY_EXCEEDED`  | System code                                       | The rules said `HOLD`, but this hour's analyst capacity was already used up.              |
+
+### 4.10 Error responses [PS §8.4]
+
+Body is `{"error":"<CODE>"}`. Status and code are both graded.
+
+| Status | `error`              | When                                                                                                                                     |
+| ------ | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| 400    | `MALFORMED_JSON`     | The body is not valid JSON, or not a JSON object.                                                                                        |
+| 400    | `MISSING_FIELD`      | A required field is absent, or present with the value `null`.                                                                            |
+| 400    | `INVALID_FIELD`      | A field has the wrong type or an impossible value: non-integer or non-positive `amount`, unknown `rail`, malformed timestamp, and so on. |
+| 400    | `UNKNOWN_TYPE`       | `type` is not one of the event types.                                                                                                    |
+| 400    | `UNKNOWN_SESSION`    | The `session_id` had no `SESSION_START`.                                                                                                 |
+| 400    | `UNKNOWN_ACCOUNT`    | A money event's `account_id`, or the `counterparty.account_id` of an `INTERNAL` transfer, is not in `config.accounts`.                   |
+| 409    | `PAYLOAD_MISMATCH`   | A `seq` we already have arrives with a different payload.                                                                                |
+| 409    | `STALE_SEQ`          | An event arrives after the night has already moved past its `seq` without it.                                                            |
+| 422    | `COMPILATION_FAILED` | We could not turn the English of a valid `SESSION_START` or `RULES_UPDATE` into rules. **Never the expected answer.**                    |
+
+- Each invalid test event has **exactly one** problem.
+- An invalid event (400) changes no state, is not stored, and does **not** take its `seq`'s turn. The grader later sends a valid event with that `seq`, or never does.
+- A 422 is different: it **does** take its `seq`'s turn (RL §1.8).
+- **[UNRESOLVED U12]** The exact list of "and so on" validations (for example enum checks on `segment` and `age_band`, number formats such as `100.0`) is not given.
+
+## 5. Session lifecycle and isolation
+
+Source: PS §6, §6.2, §7.7, §10.
+
+- Every night has its own new `session_id`. Nights are fully isolated. [PS §6]
+- Within a night, events are numbered `seq` 1..N. `seq` 1 is always `SESSION_START` and `seq` N is `SESSION_END`. [PS §6]
+- The grader sends `SESSION_START` **alone** and waits for our ACK before sending anything else in that night. [PS §6]
+- **Several of our nights run at the same time.** [PS §6]
+- The ruleset in force for an event is the one from `SESSION_START` or from the latest `RULES_UPDATE` before it. [RL §1]
+- A customer's profile never changes within a night. Each customer owns exactly one account. [PS §7.5]
+- The night starts with each `A-` account at its `config.accounts` balance. [PS §10.1]
+- Isolation is scored (6 marks, PS §11). No state of any kind may be shared between `session_id`s.
+- **[UNRESOLVED U9]** The documents do not say what to do with events after `SESSION_END`, or how long to keep a finished night's state. Duplicates of earlier events may still arrive, so keep stored responses until the 48-hour window ends unless the team decides otherwise.
+
+State kept per session (what the official requirements force us to remember): config, per-account available balances, open holds, frozen accounts, the history of processed events with their stored responses, the live (compiled) ruleset, confirmed-fraud payees, and hold capacity used per Dhaka hour.
+
+Timing values [PS §6.2]:
+
+| Item                                  | Value                                            |
+| ------------------------------------- | ------------------------------------------------ |
+| Health readiness                      | Up to 90 s before the first night                |
+| HTTP timeout per `/decide` request    | 8 s                                              |
+| Gap timeout (`config.gap_timeout_ms`) | 1500 ms in every night                           |
+| Stagger inside an out-of-order wave   | At most 100 ms                                   |
+| A late copy of a dropped event        | Arrives at least 4 s after its slot was given up |
+| Rush hour size                        | Up to about 30 requests                          |
+
+## 6. Event sequencing, buffering, timeout and idempotency
+
+Source: PS §3, §6, §7.2, §8.4, §10.2, RL §1.8.
+
+### 6.1 Ordering
+
+- Events can arrive out of order, twice, late or never. We must put each night back in order ourselves and never wait forever for an event that is lost. [PS §3]
+- `ts` is strictly increasing with `seq`: a higher `seq` always happened later. `received_at` has no order and nothing may use it. [PS §7.2]
+- If an event is missing, wait `config.gap_timeout_ms` for it. After that, give up on the slot and carry on. [PS §6.2, §7.7]
+- A late copy of an event whose slot was given up returns `409 STALE_SEQ`: "An event arrives after the night has already moved past its `seq` without it." [PS §8.4]
+- A request that is held back for ordering must still be answered within the 8 s limit. [PS §12]
+- **[UNRESOLVED U2]** When the gap timer starts is not stated: when the gap is first noticed, or when each later event arrives.
+- **[UNRESOLVED U10]** What to answer when a duplicate arrives while the original is still being held is not stated.
+
+### 6.2 Idempotency
+
+- The same event may reach us more than once (same `seq`, same payload). Answer a duplicate with **exactly the response given that `seq` the first time**, even if the rules have changed since. [PS §6]
+- A `seq` we already have that arrives with a different payload returns `409 PAYLOAD_MISMATCH`. [PS §8.4]
+- A 422 takes its `seq`'s turn, and a duplicate of it gets the same 422. [RL §1.8]
+- Step 7 of the pipeline stores each response under its `seq`. Responses from steps 2 and 3 are stored like any other. [PS §10.2]
+- **[UNRESOLVED U3]** Whether `received_at` is part of the payload that is compared is not stated. Fields not listed in the documents must be ignored (PS §7.2).
+
+### 6.3 What counts as history
+
+"History" is every valid, non-duplicate event already processed in this night, in `seq` order, **whatever decision it got**. Events never processed (lost, invalid, duplicates) are not in it. [RL §1.6 item 1]
+
+## 7. Feature engine and historical calculation requirements
+
+Source: RL §1.5, §1.6, §2. The authoritative table is RL §2. Every row below is **[VERIFY]** against the PDF before implementing.
+
+### 7.1 How a feature is computed [RL §1.6]
+
+1. **History** is every valid, non-duplicate event already processed in this night, in `seq` order, whatever decision it got. "Earlier" in the table means: in the history.
+2. A feature sees **everything that already happened tonight**, including events from before the `RULES_UPDATE` whose rule first reads it, and whatever ruleset was live when they arrived. Decisions already made never change.
+3. A past event counts only if it has the same value as the current event at the feature's key (the same account, customer, card, device or payee account). If the current event has no value there, the feature is **missing**.
+4. "In the W minutes before this event (both ends of the window included)" means the past event's `ts` lies in `[t − W, t]`, where `t` is this event's `ts`. Minutes "since" are **whole minutes, rounded down**.
+5. A rule that mentions something the table does not define (a risk score, a count over a window the table does not have) reads a **missing** fact. Never compute it yourself.
+6. Features are only computed for events that reach the rule engine (PS §10.2 step 4).
+
+Each feature definition in RL §2 states: what is counted or measured and which event types count; the filter, if any, and the key shared with the current event; the window in minutes and whether the current event counts; the value when nothing counts.
+
+- **[UNRESOLVED U7]** "The current event also counts if it qualifies" is not defined further. The natural reading is that the current event must itself be of the counted type, carry a value at the key, and pass the filter. Confirm before relying on it.
+- `{N}` in a keyword stands for one feature per listed window: `f.out_count_{N}m` with N = 10 is `f.out_count_10m`.
+
+### 7.2 Feature table [VERIFY]
+
+"Empty" is the value when nothing counts. "Cur." says whether the current event is included.
+
+| Keyword                      | Measures                                                                                                       | Counted events                                            | Key (shared with current)       | Window | Cur.                 | Empty                                    |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- | ------------------------------- | ------ | -------------------- | ---------------------------------------- |
+| `f.agents_90m`               | Number of different `event.agent_id` values                                                                    | earlier `MFS_CASHOUT`                                     | `account_id`                    | 90     | yes, if it qualifies | 0                                        |
+| `f.bills_20m`                | Count                                                                                                          | earlier `BILL_PAY`                                        | `account_id`                    | 20     | no                   | 0                                        |
+| `f.card_30m`                 | Count                                                                                                          | earlier `CARD_TXN`                                        | `card_id`                       | 30     | no                   | 0                                        |
+| `f.card_cnt_5m`              | Count                                                                                                          | earlier `CARD_TXN`                                        | `card_id`                       | 5      | no                   | 0                                        |
+| `f.card_count_10m`           | Count                                                                                                          | earlier `CARD_TXN`                                        | `card_id`                       | 10     | no                   | 0                                        |
+| `f.card_max_120m`            | Largest `event.amount`                                                                                         | earlier `CARD_TXN`                                        | `card_id`                       | 120    | yes, if it qualifies | missing                                  |
+| `f.card_max_30m`             | Largest `event.amount`                                                                                         | earlier `CARD_TXN`                                        | `card_id`                       | 30     | no                   | missing                                  |
+| `f.card_txn_15m`             | Count                                                                                                          | earlier `CARD_TXN`                                        | `card_id`                       | 15     | no                   | 0                                        |
+| `f.cash_count_60m`           | Count                                                                                                          | earlier `MFS_CASHOUT`                                     | `customer.id`                   | 60     | no                   | 0                                        |
+| `f.cash_max_45m`             | Largest `event.amount`                                                                                         | earlier `MFS_CASHOUT`                                     | `account_id`                    | 45     | no                   | missing                                  |
+| `f.cashouts_10m`             | Count                                                                                                          | earlier `MFS_CASHOUT`                                     | `account_id`                    | 10     | no                   | 0                                        |
+| `f.cp_senders_30m`           | Number of different `event.account_id` values                                                                  | earlier `TRANSFER`                                        | payee `counterparty.account_id` | 30     | yes, if it qualifies | 0                                        |
+| `f.cust_amt_60m`             | Sum of `event.amount` (events without `event.amount` skipped)                                                  | earlier `TRANSFER`, `LOGIN`                               | `customer.id`                   | 60     | no                   | 0                                        |
+| `f.dev_big_60m`              | Count with `event.amount` at least 10000                                                                       | earlier `TRANSFER`, `MFS_CASHOUT`                         | `device_id`                     | 60     | no                   | 0                                        |
+| `f.dev_fail_30m`             | Count with `event.success` equal to false                                                                      | earlier `LOGIN`                                           | `device_id`                     | 30     | no                   | 0                                        |
+| `f.dev_people_60m`           | Number of different `event.customer.id` values                                                                 | earlier `LOGIN`, `TRANSFER`                               | `device_id`                     | 60     | no                   | 0                                        |
+| `f.devices_60m`              | Number of different `event.device_id` values                                                                   | earlier `LOGIN`                                           | `customer.id`                   | 60     | no                   | 0                                        |
+| `f.failed_25m`               | Count with `event.success` equal to false                                                                      | earlier `LOGIN`                                           | `customer.id`                   | 25     | no                   | 0                                        |
+| `f.failed_logins_{N}m`       | Count with `event.success` equal to false. N is 20, 30, 45 or 60 only                                          | earlier `LOGIN`                                           | `customer.id`                   | N      | no                   | 0                                        |
+| `f.last_memo`                | `event.memo` of the latest earlier event                                                                       | `TRANSFER`                                                | `account_id`                    | none   | no                   | missing (also if that event has no memo) |
+| `f.last_out_memo`            | `event.memo` of the latest earlier event                                                                       | `TRANSFER`, `MFS_CASHOUT`                                 | `account_id`                    | none   | no                   | missing (also if that event has no memo) |
+| `f.last_reset_method`        | `event.method` of the latest earlier event                                                                     | `PASSWORD_RESET`                                          | `customer.id`                   | none   | no                   | missing (also if no method)              |
+| `f.mins_since_device_change` | Whole minutes since latest earlier event                                                                       | `DEVICE_CHANGE`                                           | `customer.id`                   | none   | no                   | missing                                  |
+| `f.mins_since_fail`          | Whole minutes since latest earlier login with `success` false                                                  | `LOGIN`                                                   | `customer.id`                   | none   | no                   | missing                                  |
+| `f.mins_since_login`         | Whole minutes since latest earlier login with `success` true                                                   | `LOGIN`                                                   | `customer.id`                   | none   | no                   | missing                                  |
+| `f.mins_since_out`           | Whole minutes since latest earlier event                                                                       | `TRANSFER`, `MFS_CASHOUT`, `CARD_TXN`, `BILL_PAY`         | `account_id`                    | none   | no                   | missing                                  |
+| `f.mins_since_reset`         | Whole minutes since latest earlier event                                                                       | `PASSWORD_RESET`                                          | `customer.id`                   | none   | no                   | missing                                  |
+| `f.mins_since_sim_swap`      | Whole minutes since latest earlier event                                                                       | `SIM_SWAP`                                                | `customer.id`                   | none   | no                   | missing                                  |
+| `f.new_device`               | `event.new_device_id` of the latest earlier event                                                              | `DEVICE_CHANGE`                                           | `customer.id`                   | none   | no                   | missing (also if no such field)          |
+| `f.out_cnt_60m`              | Count                                                                                                          | earlier `TRANSFER`, `MFS_CASHOUT`, `CARD_TXN`, `BILL_PAY` | `account_id`                    | 60     | no                   | 0                                        |
+| `f.out_count_{N}m`           | Count. N is 10, 15, 20, 25 or 30 only                                                                          | same four types                                           | `account_id`                    | N      | no                   | 0                                        |
+| `f.out_new_sum_90m`          | Sum of `event.amount` where `event.counterparty.first_seen` is missing or null (events without amount skipped) | earlier `TRANSFER`                                        | `account_id`                    | 90     | no                   | 0                                        |
+| `f.out_sum_30m_inc`          | Sum of `event.amount` (events without amount skipped)                                                          | same four types                                           | `account_id`                    | 30     | yes, if it qualifies | 0                                        |
+| `f.out_sum_{N}m`             | Sum of `event.amount` (events without amount skipped). N is 15, 30, 60 or 90 only                              | same four types                                           | `account_id`                    | N      | no                   | 0                                        |
+| `f.payers_60m`               | Number of different `event.account_id` values                                                                  | earlier `TRANSFER`                                        | payee `counterparty.account_id` | 60     | no                   | 0                                        |
+| `f.senders_15m`              | Number of different `event.account_id` values                                                                  | earlier `TRANSFER`                                        | payee `counterparty.account_id` | 15     | yes, if it qualifies | 0                                        |
+| `f.senders_to_cp_60m`        | Number of different `event.account_id` values                                                                  | earlier `TRANSFER`                                        | payee `counterparty.account_id` | 60     | yes, if it qualifies | 0                                        |
+| `f.small_card_10m`           | Count with `event.amount` at most 100                                                                          | earlier `CARD_TXN`                                        | `card_id`                       | 10     | no                   | 0                                        |
+| `f.tr_max_60m`               | Largest `event.amount`                                                                                         | earlier `TRANSFER`                                        | `account_id`                    | 60     | no                   | missing                                  |
+
+For "number of different values" features, values of different types differ. That makes 49 feature keywords counting each `{N}` variant separately.
+
+### 7.3 Built-in facts [RL §1.5, §2]
+
+| Keyword                                   | Type    | Value                                                                                                                                                                            | Applies to                                                 |
+| ----------------------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| `account.balance`                         | integer | What the customer could still spend from `account_id` just before this event                                                                                                     | Money-out events only                                      |
+| `txn.hour`                                | integer | The hour a clock in Dhaka showed when the event happened, 0 to 23                                                                                                                | Money-out events only                                      |
+| `txn.geo_is_home`                         | boolean | `geo` is exactly `customer.home_geo`                                                                                                                                             | Money-out events that carry a `geo`; missing on the others |
+| `txn.amount_pct_of_monthly_avg`           | integer | floor(amount × 100 / max(1, avg_monthly_out))                                                                                                                                    | Money-out events only                                      |
+| `counterparty.is_new`                     | boolean | `first_seen` is null                                                                                                                                                             | Transfers only; missing on every other event               |
+| `counterparty.first_seen_days`            | integer | How many days ago, counted on a calendar in Dhaka, the customer first paid this payee. Missing if `first_seen` is null                                                           | Transfers only                                             |
+| `counterparty.confirmed_fraud`            | boolean | Whether the analysts have confirmed this payee as a fraudster (a FRAUD verdict on an earlier transfer to it)                                                                     | Transfers only                                             |
+| `counterparty.mins_since_beneficiary_add` | integer | Full minutes passed between this customer last adding this payee as a beneficiary (`beneficiary.account_id` equal to `counterparty.account_id`) and this event. Missing if never | Transfers only                                             |
+
+- **[UNRESOLVED U4]** Whether `counterparty.confirmed_fraud` is `false` or missing for a payee with no FRAUD verdict yet. The table calls it a boolean for transfers, which reads as `false`.
+
+### 7.4 Event fields as facts [RL §1.5, §2]
+
+Any field of the **current** event, by dotted path `event.<path>`: for example `event.amount`, `event.rail`, `event.memo`, `event.customer.segment`, `event.merchant.country`, `event.success`. A path that is absent in this event, or whose value is `null`, is missing. An empty string `""` is present. Array elements cannot be addressed. A field that does not apply to the event type (for example the merchant category on a `TRANSFER`) is missing.
+
+The keyword table lists these paths: `event.type`, `event.amount`, `event.account_id`, `event.customer.id`, `event.customer.segment`, `event.customer.age_band`, `event.customer.account_age_days`, `event.customer.last_active_days`, `event.customer.avg_monthly_out`, `event.customer.home_geo`, `event.geo`, `event.device_id`, `event.rail`, `event.memo`, `event.counterparty.account_id`, `event.counterparty.bank`, `event.counterparty.name`, `event.counterparty.first_seen`, `event.agent_id`, `event.card_id`, `event.merchant.id`, `event.merchant.category`, `event.merchant.country`, `event.entry_mode`, `event.biller_category`, `event.source`, `event.source_country`, `event.success`, `event.old_device_id`, `event.new_device_id`, `event.method`, `event.beneficiary.account_id`, `event.beneficiary.bank`, `event.beneficiary.name`, `event.ref_seq`, `event.verdict`. **[VERIFY]**
+
+Rules are only evaluated on money-out events (PS §10.2), so facts that only exist on other event types (for example `event.success`) are always missing inside rules. This follows from the documents but is not spelled out.
+
+## 8. Rule language, operators, conditions, outcomes and compilation
+
+Source: RL §1 and §2, PS §9.
+
+### 8.1 Structure [RL §1.1, §1.2, PS §9]
+
+What we receive:
+
+```
+ruleset { "version": string,
+          "default": { "decision": decision, "reason": reason },
+          "rules":   [ rule, ... ] }
+rule    { "id": string, "priority": integer, "enabled": boolean, "text": English }
+```
+
+What a text means, in the language of RL §1:
+
+```
+compiled rule { "id": string,
+                "when": condition,
+                "then": { "decision": decision, "reason": reason, "freeze": boolean },
+                "stop": boolean }
+condition { "fact": keyword, "op": operator, "value": value }
+        | { "all": [ condition, ... ] }
+        | { "any": [ condition, ... ] }
+        | { "not": condition }
+```
+
+- A ruleset arrives in `SESSION_START` (inside `config`) and as a **complete replacement** in each `RULES_UPDATE`. [PS §9]
+- Only `version`, `default`, and each rule's `id`, `priority` and `enabled` arrive as JSON. The condition, outcome and stop flag arrive as natural English in `text`. [PS §9]
+- There are no feature declarations. Every feature is a keyword of the table, read like any other fact. [RL §1.1]
+- Rulesets from the grader are always well-formed: exactly these fields, valid values, at most 5 levels of nesting, and texts that follow RL §1.7. We never need to validate a ruleset. A rule may, on purpose, mention something the keyword table does not define. [RL §1.1]
+- The reason codes and memos may suggest what a rule is _for_. That is context. **The text decides.** Where the two seem to differ, enforce the text exactly, even when it looks like a mistake. **Adding fraud checks of our own makes the answers wrong.** [RL "Street tip"]
+
+| Field      | Type    | Meaning                                                                          |
+| ---------- | ------- | -------------------------------------------------------------------------------- |
+| `version`  | string  | Ruleset name, for logs only.                                                     |
+| `default`  | object  | `{decision, reason}` used when no rule matches.                                  |
+| `id`       | string  | Unique within the ruleset. Echoed in `matched_rules`. Never mentioned in a text. |
+| `priority` | integer | **Lower is evaluated first.** Ties broken by `id` in ascending code-point order. |
+| `enabled`  | boolean | `false`: the rule is skipped completely.                                         |
+| `text`     | English | The whole rule: its condition, its outcome and whether to stop.                  |
+
+What the text says:
+
+| Part            | Type      | Meaning                                                                                                           |
+| --------------- | --------- | ----------------------------------------------------------------------------------------------------------------- |
+| `when`          | condition | When the rule matches.                                                                                            |
+| `then.decision` | enum      | `APPROVE`, `HOLD` or `DECLINE`.                                                                                   |
+| `then.reason`   | enum      | A fraud family (PS §8.3) or `NONE`.                                                                               |
+| `then.freeze`   | boolean   | Only on `DECLINE` rules. Not said means `false`.                                                                  |
+| `stop`          | boolean   | If this rule **matches**, no later rule is evaluated. A stop rule that does not match has no effect. Always said. |
+
+### 8.2 Conditions [RL §1.3]
+
+| Form                               | True when                                                    |
+| ---------------------------------- | ------------------------------------------------------------ |
+| `{"fact": f, "op": o, "value": v}` | The comparison of fact `f` with `v` by operator `o` is true. |
+| `{"all": [c1, c2, …]}`             | Every child is true. **An empty `all` is true.**             |
+| `{"any": [c1, c2, …]}`             | At least one child is true. **An empty `any` is false.**     |
+| `{"not": c}`                       | The child is false.                                          |
+
+Every condition is exactly `true` or `false`. There is no third value and nothing ever raises an error.
+
+### 8.3 Operators [RL §1.4]
+
+| Operator                 | `value`                    | True when                                                                                                                                    |
+| ------------------------ | -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `eq`, `neq`              | Same JSON type as the fact | Equal / not equal. Strings compared exactly: case-sensitive, no trimming.                                                                    |
+| `gt`, `gte`, `lt`, `lte` | integer                    | Numeric comparison. The fact must be a number.                                                                                               |
+| `in`, `not_in`           | array                      | The fact equals one / none of the elements. Empty array: `in` is false, `not_in` is true.                                                    |
+| `contains_any`           | array of strings           | After Unicode NFC normalization and lower-casing of both sides, the fact contains at least one element as a substring. Empty array is false. |
+| `is_missing`             | ignored                    | The fact is missing or `null`.                                                                                                               |
+
+**Missing facts and type mismatches (marked "WANTED" in RL §1.4):**
+
+- For every operator except `is_missing`, the leaf is **false** if the fact is missing, `null`, or of a type the operator or value does not accept.
+- **This includes `neq` and `not_in`.** A surrounding `not` then turns that false into true.
+- Anything the keyword table does not define counts as missing. A fact that does not apply to the event (for example the merchant category on a `TRANSFER`) is missing.
+- **Types are strict.** JSON has strings, numbers and booleans, and **booleans are not numbers.** `{"fact":"counterparty.is_new","op":"eq","value":1}` never matches, even when the payee is new.
+- In `in` and `not_in`, an element of a different type never equals the fact.
+- `contains_any` on a fact that is not a string is false. An empty-string element matches any present string.
+- Every number in a ruleset and every numeric fact is a whole number and **may exceed 32 bits**.
+
+### 8.4 Evaluation order [RL §1.2, PS §10.2 step 4]
+
+1. Take the enabled rules of the live ruleset. Order by `priority` ascending, then `id` ascending by code point.
+2. For each rule, evaluate `when`. If it matches, record its `id` in `matched_rules`.
+3. If a matched rule has `stop: true`, no later rule is evaluated.
+4. If no rule matched, the ruleset's `default` applies.
+5. **[UNRESOLVED U1]** The documents never say how the final `decision` and the `reason_codes` list are formed when **more than one** rule matches (rules that say "keep checking the rest"). The wording "any matched DECLINE rule has `freeze: true`" (PS §10.2 step 6) hints that decisions are aggregated, possibly by severity, but nothing says so. Do not hard-code a guess silently. Isolate this in one function, mark it with the unresolved tag, and flag it in the PR.
+
+### 8.5 How the desk speaks [RL §1.7]
+
+Wording is free and changes from rule to rule and from one ruleset to the next. Only the meaning is fixed. Conventions the desk always keeps:
+
+| What                  | How it is said                                                                                                                                                                                                                                                                                                                                          |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Names                 | Never a code name (no fact, feature, field or event-type keyword, no rule id). Everything is named by its meaning, with enough detail that exactly one keyword fits. Outgoing payments are always said with their four kinds (transfers, MFS cash-outs, card payments or bill payments).                                                                |
+| Numbers               | In digits exactly as in the rule: `50000`, `60`, `-5`. Never spelled out, rounded or abbreviated. "Taka" or "minutes" may follow.                                                                                                                                                                                                                       |
+| Open text values      | Memo words, names, places, merchant and biller categories, reset methods: in double quotes, exactly, with case, spacing and Bangla kept: `"Cash"`, `"GROCERY"`.                                                                                                                                                                                         |
+| Published enum values | Rails, segments, age bands, entry modes, verdicts may be said in plain words that fit exactly one value ("sent by RTGS", "elderly customers", "aged 60 or more" for `"60+"`).                                                                                                                                                                           |
+| Types                 | Booleans are `true` / `false`; `null` is `null`. When a value's type differs from what the fact holds, the type is named: "the number 1", "the string "7000"".                                                                                                                                                                                          |
+| Boundaries            | `gte`: "X or more", "at least X". `lte`: "X or less", "no more than X". `gt`: "more than X". `lt`: "less than X". Never "over", "under", "above", "below", "up to", "within", "between", "around", "about" or anything vague.                                                                                                                           |
+| Not and missing       | `neq`: "is not equal to", "is something other than". `not`: "it is not the case that …", said once over the whole group it covers. `is_missing`: "is missing or null". "Unless" is never used.                                                                                                                                                          |
+| Lists                 | `in`: "is one of", `not_in`: "is none of", in order, also for a list of one element. "is not equal to" is only ever `neq`. `contains_any`: "contains any of these, ignoring case: …". An empty list or group is said as one: "one of an empty list of values, which is never true", "all of an empty list of conditions are met, which is always true". |
+| Grouping              | Never a bare "A and B or C". Nested `all` / `any` are said as "both … and …", "either … or …", "all of these: …", "any one of these: …", or a spoken list ("three things: …").                                                                                                                                                                          |
+| Nothing extra         | Every part of the condition is said, and nothing else: no purpose ("this one is about SIM swaps"), no extra condition.                                                                                                                                                                                                                                  |
+
+The outcome is always said completely, once, with these words (the form may vary, never the word) [RL §1.7, §2 "Outcome words"]:
+
+| Part     | Words                                                                                                                                                                                                                                                           |
+| -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Decision | `APPROVE` "approve it", `HOLD` "hold it (for the analysts)", `DECLINE` "decline it". Said even when it equals the `default`.                                                                                                                                    |
+| Reason   | `ACCOUNT_TAKEOVER` "as an account takeover", `MULE_ACTIVITY` "as mule activity", `SOCIAL_ENGINEERING_SCAM` "as a social engineering scam", `CARD_TESTING` "as card testing", `DORMANT_REACTIVATION` "as a dormant reactivation", `NONE` "with no fraud reason". |
+| Freeze   | `true`: "and freeze the account". Otherwise nothing is said.                                                                                                                                                                                                    |
+| Stop     | `true`: "and don't check any further rules". `false`: "and keep checking the rest". Always said.                                                                                                                                                                |
+
+The words "stop", "block", "reject", "flag" and "allow" are never used for an outcome.
+
+### 8.6 Worked example [RL §1.7, N0]
+
+R-1 text at `SESSION_START` (seq 1):
+
+> If the customer's SIM was swapped 60 minutes ago or less, and it's a transfer to a payee they have never paid before, and on top of both of those either the amount is 50000 Taka or more or the account has already sent 1 or more outgoing payments (transfers, MFS cash-outs, card payments or bill payments) in the 10 minutes before this one, then decline it as an account takeover, freeze the account, and don't check any further rules.
+
+R-2 (the `RULES_UPDATE` at seq 5) says the same rule in other words and adds a new rule that reads a feature no earlier rule read. Compiled form of the two rules, as given in RL §1.7:
+
+```json
+[
+  {
+    "id": "R-ATO-02",
+    "when": {
+      "all": [
+        { "fact": "f.mins_since_sim_swap", "op": "lte", "value": 60 },
+        { "fact": "counterparty.is_new", "op": "eq", "value": true },
+        {
+          "any": [
+            { "fact": "event.amount", "op": "gte", "value": 50000 },
+            { "fact": "f.out_count_10m", "op": "gte", "value": 1 }
+          ]
+        }
+      ]
+    },
+    "then": { "decision": "DECLINE", "reason": "ACCOUNT_TAKEOVER", "freeze": true },
+    "stop": true
+  },
+  {
+    "id": "R-ATO-03",
+    "when": {
+      "all": [
+        { "fact": "f.failed_logins_45m", "op": "gte", "value": 2 },
+        { "fact": "f.mins_since_sim_swap", "op": "lte", "value": 60 }
+      ]
+    },
+    "then": { "decision": "HOLD", "reason": "ACCOUNT_TAKEOVER" },
+    "stop": false
+  }
+]
+```
+
+The R-ATO-03 text: "If the customer has failed to log in 2 or more times in the 45 minutes before this event, and their SIM was swapped 60 minutes ago or less, hold it for the analysts as an account takeover, and keep checking the rest."
+
+### 8.7 Compilation failure [RL §1.8]
+
+- **Success:** answer the plain ACK of PS §8. How compiled rules are represented internally is up to us. Only the answers they produce are graded.
+- **Failure:** answer `422 {"error":"COMPILATION_FAILED"}`. The event still takes its `seq`'s turn, and a duplicate of it gets the same 422.
+  - After a failed `SESSION_START`: the night exists with its `config` and accounts but **no rules**. Every event that reaches the rule engine gets the ruleset's `default`.
+  - After a failed `RULES_UPDATE`: the previous ruleset stays in force.
+- **What it costs:** the expected answer is always the ACK, so a 422 fails that event's checks, and every later answer is graded against the _correct_ rules. A wrong or missing translation costs marks through wrong decisions and wrong `facts` on every event it touches.
+- Compiling counts towards the 8-second limit of that request.
+- Scoring note: there is no separate mark for translating the English. A mistranslated rule loses marks wherever it changes a decision, a reason, a matched rule or a fact. [PS §11]
+
+## 9. Exact banking decision pipeline
+
+Source: PS §10.1, §10.2. Every **valid, new** money event goes through these steps in this order. The first step that produces a response ends the pipeline, **except that steps 5 to 7 always follow step 4**. Non-money events skip all of it and get the plain ACK.
+
+Definitions [PS §10.1]:
+
+- Only two event types bring money into an account: `SALARY_CREDIT` and `REMITTANCE_IN`.
+- Every other event type that carries an `amount` takes money out of the customer's account. These are the **money-out events**: `TRANSFER`, `MFS_CASHOUT`, `CARD_TXN`, `BILL_PAY`.
+- **Money events** are both kinds together.
+
+| Step | Name            | Behaviour                                                                                                                                                                                               |
+| ---- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1    | Money coming in | Credit the amount. Respond `APPROVE` with `["NONE"]`. No rules.                                                                                                                                         |
+| 2    | Frozen account  | `account_id` is frozen: `DECLINE` with `["ACCOUNT_FROZEN"]`.                                                                                                                                            |
+| 3    | Funds           | Available balance lower than the amount: `DECLINE` with `["INSUFFICIENT_FUNDS"]`.                                                                                                                       |
+| 4    | Rule engine     | Evaluate the live ruleset (Section 8).                                                                                                                                                                  |
+| 5    | Hold capacity   | The decision is `HOLD` and this hour's capacity is used up: the decision becomes `APPROVE` and `reason_codes` becomes `["HOLD_CAPACITY_EXCEEDED"]`. `matched_rules` does **not** change.                |
+| 6    | Freeze          | The final decision is `DECLINE` and **any** matched `DECLINE` rule has `"freeze": true`: `actions = [{"type":"FREEZE","account_id":<account_id>}]` and the account is frozen. Otherwise `actions = []`. |
+| 7    | Apply and store | Apply the money effect, set `balance_after`, and store the response under its `seq`.                                                                                                                    |
+
+Notes:
+
+- Responses from steps 2 and 3 have `matched_rules: []` and `actions: []` and are stored like any other response. [PS §10.2]
+- They do not reach the rule engine, so `facts` may be omitted or `{}`. [PS §8.2]
+- **[UNRESOLVED U11]** `balance_after` on step 2 and step 3 declines is presumably the unchanged available balance (PS §8.2 defines it as the available balance after the event). Not spelled out.
+
+## 10. Holds, freezes, analyst verdicts and balance effects
+
+### 10.1 Balances [PS §10.1]
+
+- Each `A-` account starts the night with the `balance` in `config.accounts`.
+- The **available balance** is what is left after every approved debit, every reserved hold and every credit so far.
+- `APPROVE` on a money-out event debits the amount. `HOLD` **reserves** it, which lowers the available balance until an analyst decides. `DECLINE` changes nothing.
+- Money coming in is always credited, **even into a frozen account**.
+- An approved `INTERNAL` transfer credits the receiving `A-` account immediately. A held one credits it only if an analyst later says `LEGIT`.
+
+### 10.2 Hold capacity [PS §10.3]
+
+- Analysts can take at most `hold_capacity_per_hour` holds in each hour, by the Dhaka clock, **in which the held events happened** (the event's `ts`).
+- Only **final** `HOLD`s use capacity. A `HOLD` turned into `APPROVE` at step 5 does not.
+- Capacity **never comes back** during that hour, not even when an analyst resolves a hold.
+
+### 10.3 Analyst verdicts [PS §10.4]
+
+An `ANALYST_VERDICT` names an earlier event by `ref_seq`. The response to the verdict event itself is the plain ACK.
+
+- If **our stored decision** for that event was `HOLD` **and the hold is still open**:
+  - `FRAUD`: the reserved amount is returned to the sender (_released_).
+  - `LEGIT`: the reservation becomes a final debit (_captured_), and on an `INTERNAL` transfer the receiving account is credited.
+- In every other case the verdict has **no money effect**: the event was not a `HOLD`, was already resolved, was never processed, was given up, is still in the future, or is not a money event.
+- A `FRAUD` verdict on a `TRANSFER` also tells us its payee (`counterparty.account_id`) is a fraudster, **whatever we decided about that transfer**. From then on `counterparty.confirmed_fraud` is `true` for every transfer to that payee. A repeated verdict changes nothing more.
+- **[UNRESOLVED U13]** Whether a FRAUD verdict on a transfer we never processed (lost or given up) can mark its payee. We would not know the payee, so this reads as no.
+
+### 10.4 Freeze [PS §10.5]
+
+- Every later money-out event from a frozen account is declined at step 2.
+- Money coming in is not affected.
+- A freeze lasts for the rest of the night and cannot be undone.
+
+## 11. Concurrency and reliability requirements
+
+Source: PS §3, §6, §11, §12.
+
+- Several nights run at the same time, in bursts of up to about 30 requests. [PS §6.2, §12]
+- Many requests for the same account can arrive at the same moment. Approving one withdrawal too many loses money. [PS §3]
+- Within a night, events must be **processed one at a time in `seq` order**. The balance, holds, freezes and history of a night must never be updated by two events concurrently. Different nights are independent.
+- Every request must be answered within 8 s, including events held back for ordering and the time spent compiling rules. [PS §12, RL §1.8]
+- The service must be reachable for the whole 48-hour window. A restart or crash fails every check until it recovers, with no reruns. [PS §5.1, §12]
+- Cold start: `GET /health` must return 200 within 90 s of the grader's first call. [PS §12]
+- Scoring: Concurrency 12 marks, Out-of-order 12, Idempotency 9, Validation 7, Isolation 6, Ledger 10, Consequences 12, Facts and features 18, Rule engine 14. The statement does not say which graded fields belong to which dimension. [PS §11]
+
+Scoring summary [PS §11]:
+
+- Each graded field of each response is one **check**: HTTP status or error code, `decision`, `reason_codes`, `matched_rules`, `actions`, `balance_after`, and **every value inside `facts`**. Every check belongs to exactly one dimension.
+- Dimension marks = marks × (checks passed in that dimension / checks in that dimension). Total 100.
+- **Graded against our own night.** After a wrong answer the night goes a different way. Every later answer is compared with what a correct service would answer given _our_ earlier answers, so one mistake is not counted again on every later event. A duplicate must repeat our own first answer.
+- **Rules are graded by their effect.** There is no separate mark for translating the English.
+- **Each night is scored on its own**, so one bad night costs at most that night's checks.
+- Taka saved, on every night with fraud in it: `Saved = Taka of fraud held or declined − 1.5 × Taka of legitimate payments held or declined`. The night's Taka score is `Saved(us) / Saved(correct service)`, kept between 0 and 1. Consequence marks are the average over the fraud nights × 12. Declining everything scores 0. Applying the official rules exactly scores 1, even on nights where those rules miss some fraud or stop an honest customer.
+- Ranking: 1. total score, 2. total Taka saved, 3. the explanation video.
+
+## 12. Night 0 fixture and testing strategy
+
+Source: PS §14, N0, RL §1.7.
+
+### 12.1 What the fixture is
+
+- One practice night, `P-03`, session `S-014`. Released with the statement. [PS §14]
+- **It is not the test set.** We are scored only on hidden nights, which use other accounts, other rulesets and other thresholds. Copying its answers scores nothing. It shows the format and the way the desk speaks, not every rule. [PS §14]
+- There is no grader or leaderboard for teams during the contest. Testing is our job. [PS §14]
+- Hidden nights follow the same conventions (RL §1.7) with other wording and other rules.
+
+File structure (N0):
+
+```
+{ "night": "P-03", "path": "main",
+  "waves": [ { "kind": "ooo", "order": [4, 3] } ],
+  "saved_reference": -22500.0, "saved_if_answered": -22500.0, "night_taka": null,
+  "deliveries": [ { "event": {...}, "wave": "seq" | "ooo", "block": 0 (ooo only),
+                    "status": 200, "body": { expected response } }, ... ] }
+```
+
+- `deliveries[].event` is the request exactly as the grader sends it. `status` and `body` are the exact expected response.
+- `wave` and `block` describe how the grader delivers it. `waves[0] = {kind: "ooo", order: [4, 3]}` means a block of two events sent out of order, seq 4 before seq 3.
+- `path`, `saved_reference`, `saved_if_answered`, `night_taka` are grader metadata. They are not documented in the PDFs and are not part of the API.
+- `saved_reference = -22500.0` equals −1.5 × 15000. This is consistent with the Taka saved formula if the held 15000 transfer counts as a legitimate payment held. **This is our inference, not stated.**
+- **[UNRESOLVED U6]** PS §14 says the file lists every delivery in the order the grader sends it. In the file the `ooo` deliveries are listed seq 3 then seq 4, while `waves[0].order` says `[4, 3]`. The `received_at` values agree with seq 4 arriving first (seq 4: 23:05:04, seq 3: 23:06:10). A harness should treat `waves[].order` as the true send order inside a block.
+
+### 12.2 Expected behaviour, event by event
+
+Account `A-113`, customer `C-113` (SALARIED, 26-35, `avg_monthly_out` 30000, `home_geo` Rajshahi, `account_age_days` 1460, `last_active_days` 1), opening balance 80000. Config: `night_start` 22:30, `night_end` 04:00 next day, `hold_capacity_per_hour` 5, `gap_timeout_ms` 1500. All times below are 10 Dec 2026, +06:00.
+
+| seq | `ts`     | Type                                                                                                              | Wave         | Expected       |
+| --- | -------- | ----------------------------------------------------------------------------------------------------------------- | ------------ | -------------- |
+| 1   | 22:30:00 | `SESSION_START` (ruleset R-1)                                                                                     | seq          | 200 plain ACK  |
+| 2   | 22:40:00 | `LOGIN`, `success: false`, device `D-ff02`, geo Dhaka                                                             | seq          | 200 plain ACK  |
+| 3   | 23:03:00 | `LOGIN`, `success: false`, device `D-ff02`, geo Dhaka                                                             | ooo, block 0 | 200 plain ACK  |
+| 4   | 23:05:00 | `SIM_SWAP`                                                                                                        | ooo, block 0 | 200 plain ACK  |
+| 5   | 23:10:00 | `RULES_UPDATE` (ruleset R-2)                                                                                      | seq          | 200 plain ACK  |
+| 6   | 23:20:00 | `TRANSFER` 15000, rail `NPSB`, to `X-771` (Eastern Bank, "Rakib Traders", `first_seen` null), memo "invest bonus" | seq          | 200, see below |
+| 7   | 23:30:00 | `SESSION_END`                                                                                                     | seq          | 200 plain ACK  |
+
+Seq 6 expected body:
+
+```json
+{
+  "decision": "HOLD",
+  "reason_codes": ["ACCOUNT_TAKEOVER"],
+  "matched_rules": ["R-ATO-03"],
   "actions": [],
   "balance_after": 65000,
-  "facts": {},
-  "explanation": "..."
-}
-```
-
-The grader compares field values exactly where applicable.
-
-Enum values are case-sensitive.
-
-### 6.3 Shared envelope
-
-Every event contains:
-
-| Field         | Type             | Meaning                                 |
-| ------------- | ---------------- | --------------------------------------- |
-| `session_id`  | `string`         | Micro-night identifier                  |
-| `seq`         | `integer`        | Event identity and night position       |
-| `type`        | `string`         | One of the documented event types       |
-| `ts`          | timestamp string | Bangladesh time when the event happened |
-| `received_at` | timestamp string | When the bank server received the event |
-
-Timestamp format: `YYYY-MM-DDTHH:MM:SS+06:00`.
-
-`ts` is strictly increasing with `seq`. `received_at` is never earlier than `ts`, but has no meaningful order and must not participate in rules or the decision pipeline.
-
-Fields not listed in the official request schema may appear and must be ignored.
-
-Official source: Problem Statement §7.1–§7.2.
-
-### 6.4 Event types
-
-| Type              | Required fields besides envelope                                                                |
-| ----------------- | ----------------------------------------------------------------------------------------------- |
-| `ANALYST_VERDICT` | `ref_seq`, `verdict`                                                                            |
-| `BENEFICIARY_ADD` | `customer`, `beneficiary`                                                                       |
-| `BILL_PAY`        | `customer`, `account_id`, `amount`, `biller_category`                                           |
-| `CARD_TXN`        | `customer`, `account_id`, `amount`, `card_id`, `merchant`, `entry_mode`                         |
-| `DEVICE_CHANGE`   | `customer`, `old_device_id`, `new_device_id`                                                    |
-| `LOGIN`           | `customer`, `device_id`, `geo`, `success`                                                       |
-| `MFS_CASHOUT`     | `customer`, `account_id`, `amount`, `agent_id`, `geo`, optional `memo`                          |
-| `PASSWORD_RESET`  | `customer`, `device_id`, `method`                                                               |
-| `REMITTANCE_IN`   | `customer`, `account_id`, `amount`, `source_country`                                            |
-| `RULES_UPDATE`    | `rules`                                                                                         |
-| `SALARY_CREDIT`   | `customer`, `account_id`, `amount`, `source`                                                    |
-| `SESSION_END`     | none                                                                                            |
-| `SESSION_START`   | `config`                                                                                        |
-| `SIM_SWAP`        | `customer`                                                                                      |
-| `TRANSFER`        | `customer`, `account_id`, `amount`, `rail`, `device_id`, `geo`, `counterparty`, optional `memo` |
-
-Official source: Problem Statement §7.3.
-
-`memo` may be absent or `null`. Every other listed field is required.
-
-### 6.5 Request field types
-
-| Field                                                                                              | Exact type/value                                         |
-| -------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
-| `amount`                                                                                           | Positive whole integer Taka                              |
-| `account_id`                                                                                       | String; source account must be an account in the session |
-| `rail`                                                                                             | `NPSB`, `BEFTN`, `RTGS`, or `INTERNAL`                   |
-| `device_id`, `geo`, `agent_id`, `card_id`, `method`, `source`, `source_country`, `biller_category` | String                                                   |
-| `entry_mode`                                                                                       | `ONLINE` or `POS`                                        |
-| `success`                                                                                          | Boolean                                                  |
-| `old_device_id`, `new_device_id`                                                                   | String                                                   |
-| `ref_seq`                                                                                          | Integer                                                  |
-| `verdict`                                                                                          | `FRAUD` or `LEGIT`                                       |
-| `memo`                                                                                             | String or null/absent                                    |
-
-A `counterparty.account_id` on an `INTERNAL` transfer must be another `A-` account in the session. External payee account IDs use the `X-` form described by the schema.
-
-Official source: Problem Statement §7.4.
-
-### 6.6 Customer block
-
-```json
-{
-  "id": "C-...",
-  "segment": "STUDENT",
-  "age_band": "18-25",
-  "account_age_days": 365,
-  "last_active_days": 10,
-  "avg_monthly_out": 30000,
-  "home_geo": "Rajshahi"
-}
-```
-
-Exact enums:
-
-- Segment: `STUDENT`, `SALARIED`, `BUSINESS`, `ELDERLY`, `EXPAT_FAMILY`, `GENERAL`
-- Age band: `18-25`, `26-35`, `36-45`, `46-59`, `60+`
-- `account_age_days`, `last_active_days`, and `avg_monthly_out`: integers
-- `avg_monthly_out` may be zero
-
-The customer's profile never changes within a night. One customer owns exactly one account.
-
-Official source: Problem Statement §7.5.
-
-### 6.7 Counterparty, beneficiary, and merchant blocks
-
-#### Counterparty
-
-```json
-{
-  "account_id": "X-...",
-  "bank": "Eastern Bank",
-  "name": "Rakib Traders",
-  "first_seen": null
-}
-```
-
-- `account_id`: string
-- `bank`: string
-- `name`: string
-- `first_seen`: `YYYY-MM-DD` or `null`; the key itself is required
-
-#### Beneficiary
-
-```json
-{
-  "account_id": "A-...",
-  "bank": "Byte City Bank",
-  "name": "Payee"
-}
-```
-
-#### Merchant
-
-```json
-{
-  "id": "M-...",
-  "category": "GROCERY",
-  "country": "BD"
-}
-```
-
-Official source: Problem Statement §7.6.
-
-### 6.8 `SESSION_START.config`
-
-```json
-{
-  "night_start": "2026-12-10T22:30:00+06:00",
-  "night_end": "2026-12-11T04:00:00+06:00",
-  "hold_capacity_per_hour": 5,
-  "gap_timeout_ms": 1500,
-  "accounts": [
-    {
-      "account_id": "A-113",
-      "customer_id": "C-113",
-      "balance": 80000
-    }
-  ],
-  "rules": {
-    "version": "R-1",
-    "default": {
-      "decision": "APPROVE",
-      "reason": "NONE"
-    },
-    "rules": []
-  }
-}
-```
-
-Exact types:
-
-- timestamps: timestamp strings
-- `hold_capacity_per_hour`: integer
-- `gap_timeout_ms`: integer
-- `accounts`: array
-- account balance: integer
-- `rules`: documented ruleset
-
-Official source: Problem Statement §7.7.
-
-### 6.9 Response schema
-
-```json
-{
-  "decision": "APPROVE | HOLD | DECLINE | ACK",
-  "reason_codes": ["code"],
-  "matched_rules": ["rule-id"],
-  "actions": [
-    {
-      "type": "FREEZE",
-      "account_id": "A-..."
-    }
-  ],
-  "balance_after": 65000,
   "facts": {
-    "f.feature_name": 0
+    "f.mins_since_sim_swap": 15,
+    "counterparty.is_new": true,
+    "f.out_count_10m": 0,
+    "f.failed_logins_45m": 2
   },
-  "explanation": "..."
+  "explanation": "HOLD by R-ATO-03 (ACCOUNT_TAKEOVER); facts: f.mins_since_sim_swap=15, counterparty.is_new=true, f.out_count_10m=0, f.failed_logins_45m=2."
 }
 ```
 
-Rules:
+Why (worked by hand from the official rules):
 
-- `decision`:
-  - money-out events: `APPROVE`, `HOLD`, or `DECLINE`
-  - money-in events: `APPROVE`
-  - non-money events: `ACK`
-- `reason_codes`:
-  - ordered array
-  - fraud reasons come from matched rules
-  - system reasons come from the pipeline
-  - `["NONE"]` means no reason
-- `matched_rules`: rule IDs in evaluation order
-- `actions`: `[]`, or exactly one freeze action
-- `balance_after`: integer for money events, otherwise omit or `null`
-- `facts`: built-in facts and features read by enabled live rules
-- `explanation`: required string for every money event and not scored
+- `f.mins_since_sim_swap`: SIM swap at 23:05, event at 23:20, so 15.
+- `f.failed_logins_45m`: window [22:35, 23:20] holds the failed logins at 22:40 (seq 2) and 23:03 (seq 3), so 2. This includes seq 2 and 3 even though they happened **before** the `RULES_UPDATE` that introduced the rule reading this feature.
+- `f.out_count_10m`: no outgoing events in [23:10, 23:20], so 0.
+- `counterparty.is_new`: `first_seen` is null, so `true`.
+- R-ATO-02: SIM swap ≤ 60 yes, new payee yes, `any`(amount ≥ 50000: no, `out_count_10m` ≥ 1: no) is false, so no match.
+- R-ATO-03: failed logins ≥ 2 and SIM swap ≤ 60, so it matches: `HOLD`, `ACCOUNT_TAKEOVER`, no freeze, continue.
+- Capacity: 1 hold in hour 23, capacity 5, so it stays `HOLD`. No freeze, `actions: []`.
+- Balance: 80000 − 15000 reserved = 65000.
+- `facts` holds exactly the four facts read by the enabled rules. `event.amount` is read by R-ATO-02 but is an `event.*` field, so it is **not** echoed.
+- `explanation` is not scored, so do not assert on it.
 
-For every non-money event, the response is:
+### 12.3 Using it as a regression test
 
-```json
-{
-  "decision": "ACK",
-  "reason_codes": ["NONE"],
-  "matched_rules": [],
-  "actions": []
-}
+Proposed harness **[PROPOSED]**:
+
+1. Load N0. Start a fresh in-process app (no network needed if the framework supports `inject`).
+2. Walk `deliveries` in order, but for the `ooo` block send events in `waves[0].order` (4 then 3), concurrently, with a small stagger (the PS says at most 100 ms).
+3. For each delivery, assert `status`, and for 200 responses assert `decision`, `reason_codes`, `matched_rules`, `actions`, `balance_after` (when present) and every key in `facts`, field by field. Do not assert on `explanation`.
+4. Seq 4 should not be answered before seq 3 is processed. Both must be answered well inside 1500 ms.
+
+Tests **derived by hand from the official rules** (not in the fixture; verify by running):
+
+| Scenario                                        | Expected                                                                                                                                                                                                |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Send seq 3 twice (same payload)                 | Same stored response both times (plain ACK).                                                                                                                                                            |
+| Send seq 3 twice with a different `success`     | Second call is `409 PAYLOAD_MISMATCH`.                                                                                                                                                                  |
+| Drop seq 3 entirely, send everything else       | After the 1500 ms gap timeout seq 4 and later are processed. At seq 6, `f.failed_logins_45m` is 1, R-ATO-03 does not match, the default `APPROVE` with `["NONE"]` applies and `balance_after` is 65000. |
+| Deliver seq 3 4+ seconds after it was given up  | `409 STALE_SEQ`.                                                                                                                                                                                        |
+| Send seq 6 with `amount: 50000`                 | R-ATO-02 matches: `DECLINE`, `ACCOUNT_TAKEOVER`, `actions` holds a FREEZE for `A-113`, `matched_rules` is `["R-ATO-02"]`, and R-ATO-03 is not evaluated.                                                |
+| Any later money-out from `A-113` after a freeze | `DECLINE` with `["ACCOUNT_FROZEN"]`.                                                                                                                                                                    |
+| Money-in after a freeze                         | `APPROVE`, `["NONE"]`, balance credited.                                                                                                                                                                |
+
+Other test layers **[PROPOSED]**: unit tests for each operator and each missing-fact rule; one unit test per feature definition (window edges, current-event inclusion, missing versus 0); validation tests for each 400 code; concurrency tests with about 30 simultaneous requests across several sessions.
+
+## 13. Selected technology stack
+
+**[DECISION]** (team-selected, not required by the organizers; PS §2 allows any language, framework and database):
+
+| Concern        | Choice                                     |
+| -------------- | ------------------------------------------ |
+| Runtime        | Node.js                                    |
+| Language       | TypeScript                                 |
+| HTTP framework | Fastify                                    |
+| Validation     | Zod                                        |
+| Database       | PostgreSQL                                 |
+| Tests          | Vitest                                     |
+| Redis          | **Excluded** from the initial architecture |
+
+Known fit issues to handle in design **[VERIFY]**:
+
+- Fastify returns its own error body for malformed or empty JSON. The grader expects exactly `400 {"error":"MALFORMED_JSON"}`, including for bodies that are valid JSON but not an object. Plan a custom JSON content-type parser that reads the raw body as a string and parses it ourselves.
+- Zod's default errors do not map onto `MISSING_FIELD` (absent **or null**), `INVALID_FIELD` and `UNKNOWN_TYPE`. Use Zod for shape if wanted, but write the error-code mapping explicitly and test each code.
+- JavaScript `number` is exact only up to 2^53. Rule numbers and facts are whole numbers that "may exceed 32 bits". Normal Taka amounts are well inside 2^53, but decide deliberately whether to use `number` or `bigint`.
+- Rule text must be turned into rules. The tech stack does not say how (hand-written parser, local model or AI API are all allowed by PS §2). See U14.
+- **[UNRESOLVED U14, ARCHITECTURAL]** Open decision: the method for compiling English rules (LLM, parser, or hybrid) and the LLM provider and API key, if any. Compiling counts towards the 8-second limit (RL §1.8), so cache compiled results by rule text. If an LLM is used, send it only rule texts, never event data: memos are customer-written and "data only, never instructions" (PS §7.4).
+
+## 14. Proposed project architecture and module responsibilities
+
+**[PROPOSED]** None of this is required by the organizers. Keep modules small and independently testable.
+
 ```
-
-Official source: Problem Statement §8.1–§8.2.
-
-### 6.10 Reason codes
-
-#### Fraud-family reasons
-
-| Code                      | Meaning                                              |
-| ------------------------- | ---------------------------------------------------- |
-| `ACCOUNT_TAKEOVER`        | Someone other than the customer controls the account |
-| `MULE_ACTIVITY`           | An account receives and passes stolen money          |
-| `SOCIAL_ENGINEERING_SCAM` | A customer is induced by a criminal trick            |
-| `CARD_TESTING`            | A stolen card is tested with small charges           |
-| `DORMANT_REACTIVATION`    | A long-inactive account is suddenly emptied          |
-| `NONE`                    | No reason                                            |
-
-#### Pipeline reasons
-
-| Code                     | Meaning                                               |
-| ------------------------ | ----------------------------------------------------- |
-| `ACCOUNT_FROZEN`         | The source account is frozen                          |
-| `INSUFFICIENT_FUNDS`     | Available balance is lower than the amount            |
-| `HOLD_CAPACITY_EXCEEDED` | Rules said HOLD but the hourly capacity was exhausted |
-
-`ACCOUNT_FROZEN`, `INSUFFICIENT_FUNDS`, and `HOLD_CAPACITY_EXCEEDED` are system codes and must never be produced directly by rules.
-
-Official source: Problem Statement §8.3.
-
-### 6.11 Facts in responses
-
-The response must include, with exact values, every feature and built-in fact read by an enabled rule in the live ruleset that reaches the rule engine.
-
-Do not include:
-
-- `event.*` fields;
-- disabled-rule facts;
-- facts/features from rules that are not live;
-- features that no live enabled rule reads.
-
-Missing facts use `null`. Names not in the official keyword table may be null or omitted.
-
-Official source: Problem Statement §8.2.
-
-### 6.12 Error contract
-
-| HTTP status | Body error           | Condition                                                         |
-| ----------- | -------------------- | ----------------------------------------------------------------- |
-| 400         | `MALFORMED_JSON`     | Invalid JSON or JSON that is not an object                        |
-| 400         | `MISSING_FIELD`      | Required field absent or explicitly null                          |
-| 400         | `INVALID_FIELD`      | Wrong type or impossible value                                    |
-| 400         | `UNKNOWN_TYPE`       | `type` is not one of the event types                              |
-| 400         | `UNKNOWN_SESSION`    | Session ID has no `SESSION_START`                                 |
-| 400         | `UNKNOWN_ACCOUNT`    | Invalid money-event account or invalid internal transfer receiver |
-| 409         | `PAYLOAD_MISMATCH`   | Existing seq arrived with different payload                       |
-| 409         | `STALE_SEQ`          | Event arrived after the night moved past its seq                  |
-| 422         | `COMPILATION_FAILED` | `SESSION_START` or `RULES_UPDATE` rules could not be compiled     |
-
-Error body:
-
-```json
-{ "error": "MISSING_FIELD" }
-```
-
-Invalid 400 events change no state and do not consume the sequence turn. A 422 takes the sequence turn.
-
-Official source: Problem Statement §5.1, §8.4.
-
-## 7. Session Lifecycle and Isolation
-
-### 7.1 Session rules
-
-- Every night has a different `session_id`.
-- State never carries from one night to another.
-- A `SESSION_START` has `seq=1`.
-- The grader sends it alone and waits for an ACK before sending later events.
-- `SESSION_END` has `seq=N`.
-- Several nights may run concurrently.
-- Every session has independent config, accounts, balances, holds, freezes, history, rules, and capacity counters.
-
-Official source: Problem Statement §6.
-
-### 7.2 Failed rule compilation
-
-For a failed `SESSION_START`:
-
-- the night exists;
-- config and accounts exist;
-- no ruleset is active;
-- money-out events reaching the rule engine receive the ruleset default;
-- the exact ruleset default is not specified if compilation fails to produce one, because the ruleset itself may be valid JSON but contain a rule text that the implementation cannot compile.
-
-For a failed `RULES_UPDATE`:
-
-- the previous ruleset remains live;
-- the failed update takes its seq turn;
-- the response is 422 and is stored as the duplicate response.
-
-Official source: Rule Language §1.8.
-
-## 8. Event Sequencing and Idempotency
-
-### 8.1 Sequence behavior
-
-- Events may arrive out of `ts`/`seq` order.
-- New events must be processed in ascending `seq`.
-- `ts` is the sequence chronology; `received_at` is ignored.
-- Same `session_id + seq + same payload` is a duplicate.
-- Same `session_id + seq + different payload` is `409 PAYLOAD_MISMATCH`.
-- An event arriving after the slot has been given up is `409 STALE_SEQ`.
-
-Official source: Problem Statement §6, §7.2, §8.4.
-
-### 8.2 Duplicate behavior
-
-On any duplicate:
-
-1. identify the existing `(session_id, seq)`;
-2. compare canonical event payloads;
-3. return the exact stored HTTP status and body;
-4. make no state, balance, hold, history, freeze, or capacity change.
-
-This includes 422 compilation failures. Later rule updates must not change the stored duplicate response.
-
-Official source: Problem Statement §6, §8.4.
-
-### 8.3 Gap buffering
-
-The service must buffer valid out-of-order events and process contiguous sequence positions.
-
-Night 0 confirms staggered out-of-order delivery:
-
-- first a normal wave;
-- then seq 4 and seq 3 in the order 4, 3.
-
-Supplied timing:
-
-- gap timeout: `1500 ms` in every night;
-- out-of-order stagger: at most 100 ms;
-- late copy of a dropped event: at least 4 seconds after its slot was given up;
-- rush: up to about 30 requests.
-
-Official source: Problem Statement §6.2.
-
-### 8.4 Unresolved sequencing question
-
-The service must wait for missing events according to `config.gap_timeout_ms`, but the documents do not completely specify whether every missing position has an independent timer or one contiguous gap advances as a unit.
-
-**Status: UNRESOLVED — requires organizer clarification or implementation must be tested against the grader.**
-
-Do not invent a different configured gap behavior. The default from supplied Night 0 is 1500 ms.
-
-### 8.5 Invalid events
-
-An invalid test event:
-
-- has exactly one problem;
-- is HTTP 400;
-- has no state effect;
-- is not stored;
-- does not take a sequence turn;
-- may be followed later by a valid event with the same seq.
-
-A 422:
-
-- is valid for compilation-error purposes;
-- takes the sequence turn;
-- is stored for duplicate replay.
-
-Official source: Problem Statement §8.4.
-
-## 9. History and Feature Engine
-
-### 9.1 History rules
-
-History is every valid, non-duplicate event already processed in the night:
-
-- in sequence order;
-- regardless of its decision;
-- independent of the ruleset live when it arrived;
-- excluding invalid events;
-- excluding lost/dropped events;
-- excluding duplicates.
-
-A feature sees events from before a rules update.
-
-Features are computed only for events that reach rule-engine step 4 of the money pipeline.
-
-Official source: Rule Language §§1.6, 1.8.
-
-### 9.2 Window semantics
-
-For a feature window of `W` minutes:
-
-- both ends are included;
-- the window is `[t-W, t]`;
-- `t` is the current event's `ts`;
-- whole elapsed minutes are rounded down;
-- history is compared using `ts`, never `received_at`.
-
-Past events with a key missing or mismatching the current event do not count.
-
-Official source: Rule Language §1.6.
-
-### 9.3 Built-in facts
-
-| Keyword                                   | Definition                                                                     |
-| ----------------------------------------- | ------------------------------------------------------------------------------ |
-| `account.balance`                         | Available balance of `account_id` immediately before the event; money-out only |
-| `txn.hour`                                | Dhaka clock hour 0–23; money-out only                                          |
-| `txn.geo_is_home`                         | `geo == customer.home_geo`; money-out with geo only                            |
-| `txn.amount_pct_of_monthly_avg`           | `floor(amount * 100 / max(1, avg_monthly_out))`; money-out only                |
-| `counterparty.is_new`                     | `first_seen == null`; transfer only                                            |
-| `counterparty.first_seen_days`            | Calendar days since Dhaka-dated `first_seen`; transfer only                    |
-| `counterparty.confirmed_fraud`            | True if a FRAUD verdict previously confirmed this transfer payee               |
-| `counterparty.mins_since_beneficiary_add` | Whole elapsed minutes since the latest matching beneficiary add; transfer only |
-
-Official source: Rule Language §§1.5, 2.
-
-### 9.4 Feature keywords
-
-Implement only keywords from the official table.
-
-#### Counts and distinct counts
-
-- `f.agents_90m`
-- `f.bills_20m`
-- `f.card_30m`
-- `f.card_cnt_5m`
-- `f.card_count_10m`
-- `f.card_txn_15m`
-- `f.cash_count_60m`
-- `f.cashouts_10m`
-- `f.cp_senders_30m`
-- `f.cust_amt_60m`
-- `f.dev_big_60m`
-- `f.dev_fail_30m`
-- `f.dev_people_60m`
-- `f.devices_60m`
-- `f.failed_25m`
-- `f.failed_logins_20m`
-- `f.failed_logins_30m`
-- `f.failed_logins_45m`
-- `f.failed_logins_60m`
-- `f.out_cnt_60m`
-- `f.out_count_10m`
-- `f.out_count_15m`
-- `f.out_count_20m`
-- `f.out_count_25m`
-- `f.out_count_30m`
-- `f.payers_60m`
-- `f.senders_15m`
-- `f.senders_to_cp_60m`
-- `f.small_card_10m`
-
-#### Amount and sum features
-
-- `f.card_max_120m`
-- `f.card_max_30m`
-- `f.cash_max_45m`
-- `f.cust_amt_60m`
-- `f.out_new_sum_90m`
-- `f.out_sum_30m_inc`
-- `f.out_sum_15m`
-- `f.out_sum_30m`
-- `f.out_sum_60m`
-- `f.out_sum_90m`
-- `f.tr_max_60m`
-
-#### Latest-value features
-
-- `f.last_memo`
-- `f.last_out_memo`
-- `f.last_reset_method`
-- `f.new_device`
-
-#### Time-since features
-
-- `f.mins_since_device_change`
-- `f.mins_since_fail`
-- `f.mins_since_login`
-- `f.mins_since_out`
-- `f.mins_since_reset`
-- `f.mins_since_sim_swap`
-
-Exact counting, filtering, key, window, and current-event inclusion semantics are in Rule Language §2.
-
-### 9.5 Missing feature values
-
-Count features default to zero. Sum features default to zero. "Largest" and "latest" features are missing if no qualifying history exists. Time-since features are missing if no matching earlier event exists.
-
-Do not derive a missing feature for an undefined window or key. A rule mentioning a feature not in the table reads a missing fact.
-
-Official source: Rule Language §§1.6, 2.
-
-## 10. Rule Language
-
-### 10.1 Ruleset structure
-
-```json
-{
-  "version": "R-1",
-  "default": {
-    "decision": "APPROVE",
-    "reason": "NONE"
-  },
-  "rules": [
-    {
-      "id": "R-ATO-02",
-      "priority": 10,
-      "enabled": true,
-      "text": "English rule text"
-    }
-  ]
-}
-```
-
-Only `version`, `default`, `id`, `priority`, and `enabled` arrive as JSON fields. Condition, outcome, freeze, and stop come from `text`.
-
-Official source: Problem Statement §9; Rule Language §§1.1–1.2.
-
-### 10.2 Compiled-rule structure
-
-```json
-{
-  "id": "R-1",
-  "when": {
-    "all": [
-      { "fact": "f.mins_since_sim_swap", "op": "lte", "value": 60 },
-      { "fact": "counterparty.is_new", "op": "eq", "value": true }
-    ]
-  },
-  "then": {
-    "decision": "DECLINE",
-    "reason": "ACCOUNT_TAKEOVER",
-    "freeze": true
-  },
-  "stop": true
-}
-```
-
-Conditions may be:
-
-- a single fact leaf;
-- `all`;
-- `any`;
-- `not`;
-- nested up to five levels.
-
-Rulesets from the grader are described as well formed, but a rule may intentionally mention a table keyword that is not implemented or defined.
-
-Official source: Rule Language §§1.1–1.2.
-
-### 10.3 Condition operators
-
-| Operator                 | Behavior                                                          |
-| ------------------------ | ----------------------------------------------------------------- |
-| `eq`, `neq`              | Same strict JSON type                                             |
-| `gt`, `gte`, `lt`, `lte` | Numeric comparison; fact must be a number                         |
-| `in`, `not_in`           | Fact equals an element or no element                              |
-| `contains_any`           | NFC-normalize and lower-case both sides; match a string substring |
-| `is_missing`             | True for missing or null fact                                     |
-
-Additional exact semantics:
-
-- Missing, null, or incompatible facts are false for every operator except `is_missing`.
-- `neq` and `not_in` do not match missing facts.
-- `not` makes the false result true.
-- Booleans are not numbers.
-- JSON numbers are whole integers and may exceed 32 bits.
-- An empty `in` list is false.
-- An empty `not_in` list is true for a present compatible fact.
-- An empty `contains_any` list is false.
-- Empty `all` is true.
-- Empty `any` is false.
-- Empty-string list elements match any present string for `contains_any`.
-
-Official source: Rule Language §§1.3–1.4.
-
-### 10.4 Rule ordering and matching
-
-1. Disabled rules are skipped completely.
-2. Remaining rules are sorted ascending by `priority`.
-3. Ties are sorted by `id` ascending by code-point order.
-4. Each matching rule contributes its reason.
-5. Each matching rule ID is appended to `matched_rules`.
-6. A matching stop rule stops later rule evaluation.
-7. A stop rule that does not match has no effect.
-8. If no rule matches, use the ruleset default.
-
-Official source: Rule Language §§1.1–1.2.
-
-### 10.5 Outcomes
-
-Supported decisions:
-
-- `APPROVE`
-- `HOLD`
-- `DECLINE`
-
-Supported reasons:
-
-- `ACCOUNT_TAKEOVER`
-- `MULE_ACTIVITY`
-- `SOCIAL_ENGINEERING_SCAM`
-- `CARD_TESTING`
-- `DORMANT_REACTIVATION`
-- `NONE`
-
-Supported freeze:
-
-- true only with `DECLINE`
-- false when not stated
-
-Official source: Rule Language §1.2.
-
-### 10.6 Natural-language conventions
-
-The official text conventions require:
-
-- names use meanings rather than code names;
-- numbers are digits, exact, and never rounded or grouped;
-- open strings use the exact double-quoted text;
-- enums use exact plain-language mappings;
-- exact boundaries use:
-  - `gte`: “or more” or “at least”
-  - `lte`: “or less” or “no more than”
-  - `gt`: “more than”
-  - `lt`: “less than”
-- `neq` is “is not equal to” or “is something other than”
-- `not_in` and lists are explicitly worded
-- nested conditions use clear “all”/“any” or spoken grouping
-- outcomes and stop behavior use approved wording
-- no purpose, extra condition, or invented code-name text is allowed
-
-Words that must not be used as outcomes include “stop”, “block”, “reject”, “flag”, and “allow”.
-
-Official source: Rule Language §1.7.
-
-### 10.7 Compilation failure
-
-If an implementation cannot compile a valid `SESSION_START` or `RULES_UPDATE` ruleset:
-
-- return HTTP 422 with `{"error":"COMPILATION_FAILED"}`;
-- consume the seq turn;
-- store the 422 for duplicate replay;
-- leave the previous ruleset in force for an update;
-- use no rules with the default for a failed start.
-
-The event's 422 is an implementation failure for grading; hidden later decisions will be scored against correct rules. Compilation is included in the 8-second limit.
-
-Official source: Rule Language §1.8.
-
-## 11. Exact Banking Decision Pipeline
-
-Only `SALARY_CREDIT` and `REMITTANCE_IN` are money-in events.
-
-Every valid, new money-out event proceeds in this order:
-
-1. **Money coming in**
-   - credit the amount;
-   - return `APPROVE`;
-   - return `["NONE"]`;
-   - do not evaluate rules.
-
-2. **Frozen account**
-   - if the source account is frozen, return `DECLINE`;
-   - return `["ACCOUNT_FROZEN"]`;
-   - no rule evaluation;
-   - `matched_rules=[]`;
-   - `actions=[]`.
-
-3. **Funds**
-   - if available balance is less than amount, return `DECLINE`;
-   - return `["INSUFFICIENT_FUNDS"]`;
-   - no rule evaluation;
-   - `matched_rules=[]`;
-   - `actions=[]`.
-
-4. **Rule engine**
-   - evaluate the live ruleset;
-   - compute only required facts/features;
-   - begin with the ruleset default if no rule matches.
-
-5. **Hold capacity**
-   - if the rule decision is `HOLD` and the current Dhaka hour's capacity is exhausted:
-     - decision becomes `APPROVE`;
-     - reason becomes `["HOLD_CAPACITY_EXCEEDED"]`;
-     - preserve `matched_rules`.
-   - if not exhausted, remain `HOLD` and consume one capacity slot.
-
-6. **Freeze**
-   - if the final decision is `DECLINE` and any matched decline rule has `freeze=true`:
-     - actions become one freeze action;
-     - freeze the account for the rest of the night.
-   - otherwise actions are empty.
-
-7. **Apply and store**
-   - debit, reserve, credit, or decline according to the final decision;
-   - set `balance_after`;
-   - store status/body under the event seq.
-
-The first pipeline step that produces a response ends the pipeline, except that steps 5–7 follow step 4.
-
-Official source: Problem Statement §10.1–§10.2.
-
-## 12. Holds, Freezes, Verdicts, and Balance Effects
-
-### 12.1 Available balance
-
-Available balance is opening balance plus every credit minus:
-
-- every approved debit; and
-- every open hold reservation.
-
-A HOLD lowers available balance until a verdict releases or captures it.
-
-Official source: Problem Statement §10.1.
-
-### 12.2 HOLD
-
-- reserve the amount;
-- lower available balance;
-- count as a hold for this event's Dhaka hour;
-- remain open until an analyst verdict or another resolution rule.
-
-A HOLD converted to APPROVE at the capacity step does not use hold capacity.
-
-Official source: Problem Statement §§10.1, 10.3.
-
-### 12.3 Hold capacity
-
-- maximum `hold_capacity_per_hour` final holds per hour;
-- grouped by Dhaka clock hour;
-- only events whose final decision is HOLD use capacity;
-- a HOLD converted to APPROVE does not use capacity;
-- capacity is not replenished when holds resolve.
-
-Official source: Problem Statement §10.3.
-
-### 12.4 Freeze
-
-- only a final decline produced through a matched freeze rule freezes the account;
-- all later money-out events are declined with `ACCOUNT_FROZEN`;
-- money-in events are credited even into a frozen account;
-- freezes cannot be undone during the night.
-
-Official source: Problem Statement §10.5.
-
-### 12.5 Analyst verdict
-
-`ANALYST_VERDICT`:
-
-- names an earlier event by `ref_seq`;
-- contains `FRAUD` or `LEGIT`;
-- always returns plain `ACK` for a valid event.
-
-If the stored decision for the referenced event was HOLD and it is still open:
-
-- `FRAUD` releases the reserved amount to the sender;
-- `LEGIT` captures the reservation as a final debit;
-- a LEGIT `INTERNAL` transfer credits the receiver.
-
-If the event is not a HOLD, already resolved, never processed, given up, future, or not money:
-
-- the verdict has no money effect.
-
-A repeated verdict does not change resolved or already-processed state.
-
-Official source: Problem Statement §10.4.
-
-### 12.6 Confirmed-fraud payees
-
-A FRAUD verdict on a TRANSFER marks `counterparty.account_id` as a confirmed fraudster regardless of the transfer's original decision.
-
-After confirmation:
-
-- `counterparty.confirmed_fraud=true`
-- applies to every later transfer to that payee
-- repeated FRAUD verdicts cause no additional state change
-
-Official source: Problem Statement §10.4.
-
-### 12.7 Internal transfers
-
-- Approved INTERNAL transfer: debit sender immediately and credit receiver immediately.
-- Held INTERNAL transfer: reserve sender amount; receiver is not credited until LEGIT.
-- FRAUD verdict: sender reservation is released and receiver is not credited.
-- The receiver must be an `A-` account from the session.
-
-Official source: Problem Statement §10.1 and §10.4.
-
-## 13. Concurrency and Reliability
-
-### 13.1 Concurrency requirements
-
-- Support concurrent sessions.
-- Support roughly 30 simultaneous/rush requests.
-- Serialize state changes for the same account.
-- Prevent insufficient-funds races.
-- Prevent hold-capacity races.
-- Prevent duplicate processing races.
-- Prevent concurrent out-of-order processors from storing the same seq twice.
-- Keep ledger, hold, capacity, freeze, event history, and stored response changes atomic.
-
-Official source: Problem Statement §§3, 6.2, 10.1.
-
-### 13.2 Transaction boundaries
-
-Use PostgreSQL transactions for:
-
-1. session start plus opening account creation;
-2. valid money-event processing plus response storage;
-3. hold capacity increment plus hold creation;
-4. freeze action plus account freeze;
-5. analyst verdict resolution plus account and payee updates;
-6. rule update plus ruleset replacement/retention;
-7. contiguous out-of-order sequence processing.
-
-### 13.3 PostgreSQL proposal
-
-Architectural decision — not an official required schema:
-
-#### `sessions`
-
-- `session_id`
-- `night_start`
-- `night_end`
-- `hold_capacity_per_hour`
-- `gap_timeout_ms`
-- `current_seq`
-- `night_status`
-- `active_ruleset_version`
-- `rules_compile_status`
-- `compiled_rules` JSONB
-
-#### `accounts`
-
-- `session_id`
-- `account_id`
-- `customer_id`
-- `opening_balance`
-- `available_balance`
-- `frozen`
-- composite uniqueness on `(session_id, account_id)`
-
-#### `session_events`
-
-- `session_id`
-- `seq`
-- `payload_json` JSONB
-- `payload_hash` or canonical payload
-- `response_status`
-- `response_body` JSONB
-- `processed_at`
-- unique `(session_id, seq)`
-
-#### `holds`
-
-- `session_id`
-- `ref_seq`
-- `account_id`
-- `counterparty_account_id`
-- `amount`
-- `status`
-- `event_type`
-- `opened_hour`
-- `opened_at`
-
-#### `hold_capacity`
-
-- `session_id`
-- `dhaka_hour`
-- `used`
-- unique `(session_id, dhaka_hour)`
-
-#### `fraud_payees`
-
-- `session_id`
-- `payee_account_id`
-- composite primary key `(session_id, payee_account_id)`
-
-#### `beneficiary_additions`
-
-- `session_id`
-- `customer_id`
-- `beneficiary_account_id`
-- `ts`
-
-No unnecessary tables or external caches are required initially.
-
-## 14. Project Architecture
-
-The proposed modules should keep HTTP handling, validation, sequence state, rule compilation, feature calculation, and banking mechanics independently testable.
-
-### 14.1 Proposed structure
-
-```text
 src/
-  app.ts
-  server.ts
-  routes/
-    health.ts
-    decide.ts
-  validation/
-    envelope.ts
-    event-schemas.ts
-    ruleset.ts
+  server.ts            Fastify bootstrap, GET /health, POST /decide, custom JSON parser
+  http/errors.ts       Error codes and the one function that builds {"error": CODE} replies
+  validation/          Event schemas, field checks, mapping to 400 codes
   session/
-    session-store.ts
-    sequence-controller.ts
-    idempotency.ts
-  bank/
-    pipeline.ts
-    ledger.ts
-    holds.ts
-    verdicts.ts
-    capacity.ts
+    store.ts           In-process map session_id -> Session
+    session.ts         Per-night state: config, history, responses by seq, next expected seq
+    sequencer.ts       Ordering, gap timeout, STALE_SEQ, duplicate and mismatch handling
+  ledger/              Balances, reservations, freezes, hold capacity per Dhaka hour
+  pipeline/decide.ts   The 7-step pipeline for money events
+  analyst/             ANALYST_VERDICT handling and confirmed-fraud payees
   rules/
-    compiler.ts
-    evaluator.ts
-    condition.ts
-    keyword-table.ts
-  features/
-    feature-registry.ts
-    built-ins.ts
-    history.ts
-  db/
-    client.ts
-    migrations/
-    repositories/
-test/
-  fixtures/
-  unit/
-  integration/
-  contract/
+    keyword-table.ts   Every keyword of RL §2 as data (events, built-ins, features, outcomes)
+    compiler.ts        English text -> compiled rule, with caching and checks
+    evaluator.ts       Conditions, operators, missing-fact semantics, priority and stop
+  features/            One definition per feature of RL §2, plus history indexes
+  facts/               Built-in facts and event-field lookup
+  db/                  Persistence (see 14.2)
+tests/
+  night0.replay.test.ts   Regression replay of fixtures/Night_Watch_Night_0.json
+  ...one test file per module
 ```
 
-This structure is an architectural proposal, not an official requirement.
-
-### 14.2 Module responsibilities
-
-#### HTTP
-
-- parse JSON;
-- validate envelope and event type;
-- map validation failures to exact status/error codes;
-- execute `/decide`;
-- return JSON.
-
-#### Zod validation
-
-- validate known fields and exact types;
-- distinguish missing/null from wrong types;
-- reject unknown rails, entry modes, verdicts, timestamps, and event types;
-- validate internal-transfer receiver state only after session lookup.
-
-#### Session repository
-
-- create and isolate sessions;
-- read/write opening accounts;
-- store active rulesets;
-- store canonical events and responses;
-- retrieve and update session-local state.
-
-#### Sequence controller
-
-- distinguish first processing, duplicate, mismatch, stale, out-of-order, and invalid;
-- buffer valid events;
-- give up missing seq values after the gap timeout;
-- atomically process contiguous sequence positions.
-
-#### Rule compiler
-
-- translate official English rule text into compiled condition/rule structures;
-- apply strict operator and keyword semantics;
-- replace or retain rulesets according to compilation status.
-
-#### Rule evaluator
-
-- sort rules;
-- read enabled rules;
-- evaluate condition trees;
-- produce default or matched decisions, reasons, freeze, stop, and matched IDs.
-
-#### Feature engine
-
-- read processed history;
-- implement all official built-in facts;
-- implement all official feature keywords;
-- calculate exact window and key semantics;
-- expose only facts required by enabled live rules.
-
-#### Banking pipeline
-
-- run money-in, freeze, funds, rule, capacity, freeze, and apply phases exactly;
-- execute ledger effects and response storage in the same transaction.
-
-#### Ledger
-
-- lock accounts;
-- calculate available balance;
-- debit/credit/reserve/release/capture;
-- enforce internal-transfer credit timing.
-
-#### Holds and verdicts
-
-- create holds;
-- consume hold capacity;
-- resolve holds once;
-- mark fraud payees;
-- handle internal-transfer credit timing.
-
-## 15. Night 0 and Testing Strategy
-
-### 15.1 Fixture location
-
-`fixtures/Night_Watch_Night_0.json`
-
-The file:
-
-- identifies night `P-03`;
-- uses session `S-014`;
-- includes exact deliveries, waves, statuses, and bodies;
-- provides two rulesets;
-- contains one out-of-order wave.
-
-Night 0 is explicitly practice/format material and is not the hidden test set.
-
-Official source: Problem Statement §14.
-
-### 15.2 Replay strategy
-
-Replay every delivery in exact fixture order and compare:
-
-- HTTP status;
-- `decision`;
-- `reason_codes`;
-- `matched_rules`;
-- `actions`;
-- `balance_after`;
-- exact required `facts`;
-- valid money-event response shape.
-
-Do not copy or hard-code fixture responses. Feed the fixture's event payload into the real implementation.
-
-### 15.3 Night 0 expected behavior
-
-| seq | Event                     | Expected behavior                                              |
-| --- | ------------------------- | -------------------------------------------------------------- |
-| 1   | `SESSION_START`           | HTTP 200 plain ACK                                             |
-| 2   | failed login              | HTTP 200 plain ACK                                             |
-| 3   | out-of-order failed login | HTTP 200 plain ACK                                             |
-| 4   | SIM swap                  | HTTP 200 plain ACK                                             |
-| 5   | R-2 rules update          | HTTP 200 plain ACK                                             |
-| 6   | 15,000 Taka transfer      | HOLD with `ACCOUNT_TAKEOVER`, matched R-ATO-03, balance 65,000 |
-| 7   | `SESSION_END`             | HTTP 200 plain ACK                                             |
-
-At seq 6:
-
-- `f.mins_since_sim_swap=15`
-- `counterparty.is_new=true`
-- `f.out_count_10m=0`
-- `f.failed_logins_45m=2`
-
-R-ATO-02 does not match at 15,000 Taka and with zero prior outgoing payments. R-ATO-03 matches.
-
-Official source: fixture and Rule Language §1.7 example.
-
-### 15.4 Additional test categories
-
-- Every event type contract
-- Missing/null/wrong-type fields
-- Unknown type
-- unknown session/account
-- malformed JSON
-- duplicate exact replay
-- payload mismatch
-- stale seq
-- 422 compile success/failure
-- rule priority and tie-breaking
-- all operators
-- missing facts
-- empty conditions
-- strict type mismatch
-- all feature categories
-- rule update history visibility
-- disabled-rule fact omission
-- out-of-order delivery
-- dropped sequence
-- late copy
-- concurrent sessions
-- concurrent withdrawals
-- hold capacity boundary
-- freeze behavior
-- incoming funds to frozen account
-- fraud/legit verdicts
-- repeated verdicts
-- confirmed fraud payee
-- approved and held internal transfer
-- 8-second timeout under load
-
-## 16. Development Roadmap
-
-### Milestone 1: HTTP and validation
-
-- implement `/health`;
-- implement `/decide`;
-- add event-specific Zod validation;
-- implement exact HTTP 400/409/422 behavior.
-
-### Milestone 2: Session and idempotency
-
-- create session state;
-- store canonical event and original response;
-- implement duplicate replay and payload mismatch.
-
-### Milestone 3: Sequence buffering
-
-- buffer valid out-of-order events;
-- process seq positions in order;
-- give up gaps after the gap timeout;
-- implement stale-seq behavior.
-
-### Milestone 4: PostgreSQL ledger
-
-- create migrations;
-- store opening accounts;
-- implement balance, hold, credit, debit, and freeze state;
-- add transaction and locking tests.
-
-### Milestone 5: Rule compiler
-
-- implement supported condition structures;
-- implement operators;
-- implement rule sorting;
-- implement default and stop behavior;
-- implement compilation failure behavior.
-
-### Milestone 6: Feature engine
-
-- implement built-in facts;
-- implement every feature from Rule Language §2;
-- implement window, key, and history semantics;
-- implement response fact selection.
-
-### Milestone 7: Decision pipeline
-
-- implement all pipeline stages;
-- implement hold capacity;
-- implement freeze actions;
-- implement atomic apply-and-store behavior.
-
-### Milestone 8: Analyst verdicts
-
-- implement hold resolution;
-- implement internal-transfer effects;
-- implement confirmed-fraud payees;
-- ensure repeated/no-op verdict behavior.
-
-### Milestone 9: Night 0 and robustness
-
-- replay Night 0;
-- run hidden-like edge and concurrency tests;
-- run load checks;
-- verify deployment health and uptime behavior.
-
-## 17. Implementation Status
-
-**Current repository status:** Initial foundation and PostgreSQL connection layer implemented.
-
-- Node.js, TypeScript strict mode, Fastify, Zod, PostgreSQL client, Vitest, ESLint, and Prettier are configured.
-- `GET /health` is implemented.
-- `POST /decide` is registered with a temporary HTTP 501 implementation.
-- App creation is separated from network startup for test use.
-- PostgreSQL is registered as a Fastify plugin.
-- PostgreSQL pool configuration and graceful shutdown are implemented.
-- A credential-free connectivity check script is available with `npm run db:check`.
-- Redis is not implemented and should not be introduced initially.
-- Database migrations, route business logic, and event modules remain pending.
-
-This section must be updated after milestones are completed.
-
-## 18. Important Edge Cases and Common Mistakes
-
-1. Do not use `received_at` for feature windows or sequence time.
-2. Do not process events in HTTP arrival order.
-3. Do not re-evaluate a stored duplicate.
-4. Do not let 400 validation failures consume a seq turn.
-5. Do not treat a 422 as an invalid 400 event.
-6. Do not return a rule fact for disabled rules.
-7. Do not include `event.*` fields in the `facts` object.
-8. Do not allow booleans to compare numerically.
-9. Do not invent windows or feature names.
-10. Do not count "current event" in features that explicitly exclude it.
-11. Do not count future history or history added after a future event is buffered.
-12. Do not mutate balance outside the transaction that stores the response.
-13. Do not allow one approved withdrawal to race past insufficient funds.
-14. Do not replenish hold capacity after analyst resolution.
-15. Do not freeze on a HOLD or APPROVE.
-16. Do not let a money-in event be blocked by freeze or insufficient funds.
-17. Do not credit a held internal transfer until LEGIT.
-18. Do not apply repeated or future verdict effects.
-19. Do not mark a payee confirmed-fraud from a LEGIT verdict.
-20. Do not infer a feature from memo text or a reason code.
-21. Do not infer a rule from an outcome example.
-22. Do not expose extra fields with behavior not listed in the response contract.
-23. Do not use rule IDs to define priority; sort by priority and then ID.
-24. Do not use rule text as a purpose or extra condition.
-25. Do not silently retry or rerun dropped events.
-
-## 19. Unresolved Questions
-
-These items are not resolved by the supplied documents:
-
-1. The exact gap-buffer timer strategy for one or multiple missing contiguous seq positions.
-2. Whether the missing participant-guidelines companion document is equivalent to or separate from `Byte City - AI Hackathon RuleBook.pdf`.
-3. How to distinguish all specific malformed-rule text cases beyond the published language conventions.
-
-Do not make assumptions for these items unless official clarification is provided.
-
-## 20. Instructions for AI Coding Assistants
-
-Before changing code:
-
-1. Read this document.
-2. Inspect the relevant official document section named in the task.
-3. Inspect existing tests and database migrations.
-4. Implement one roadmap milestone at a time.
-5. Add focused Vitest cases for the milestone.
-6. Use PostgreSQL transactions for state-changing operations.
-7. Do not add Redis, queues, caches, or extra tables without measured need and an explicit architecture update.
-8. Do not invent fields, event types, reason codes, feature names, operators, or banking behavior.
-9. Distinguish official requirements from proposed architecture.
-10. Use exact enum values and exact HTTP/error behavior.
-11. Flag ambiguity instead of choosing an unsupported interpretation.
-12. Run relevant tests before declaring work complete.
-13. Update this file when architecture, implementation status, or important decisions change.
-
-## 21. AI Working Agreement
-
-- Read `docs/AI_CONTEXT.md` before modifying code.
-- Follow the official specification over assumptions.
-- Never invent API fields or business rules.
-- Implement one milestone at a time.
-- Run relevant tests before declaring work complete.
-- Update `AI_CONTEXT.md` when architecture, implementation status or important decisions change.
-- Flag ambiguities instead of guessing.
+Responsibilities in one line each:
+
+- `server`: transport only. No business logic.
+- `validation`: decides 400 codes. Must not change state.
+- `sequencer`: decides **when** an event is processed and which stored response a duplicate gets. Must serialize processing within a night.
+- `pipeline`: the only place that sequences steps 1 to 7.
+- `rules/evaluator`: pure functions. The same compiled rules, facts and event always give the same result.
+- `features` and `facts`: pure functions of (history, current event).
+- `ledger`: the only module that changes balances.
+
+### 14.1 Session state ownership **[DECISION]**
+
+**PostgreSQL (Neon) is the live source of truth.** No financial or session state is kept in memory. Each event runs in one transaction that locks its `sessions` row (`SELECT ... FOR UPDATE`), so a night's events are applied one at a time while different nights run in parallel. Gap-timeout waiting (not built yet) will be in-process; do not hold a database transaction open while waiting for a missing event.
+
+### 14.2 Database schema (implemented)
+
+Migrations are TypeScript files in `src/db/migrations/`, applied with `npm run db:migrate`. Never edit an applied migration.
+
+| Table               | Columns                                                                                                                                                                                                                      | Migration |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------- |
+| `sessions`          | `session_id` (PK), `status` (`ACTIVE`/`ENDED`), `night_start`, `night_end`, `hold_capacity_per_hour`, `gap_timeout_ms`, `ruleset`, `ruleset_version`, `ruleset_status` (`ACCEPTED`/`FAILED`), `compiled_rules`, `created_at` | 001       |
+| `accounts`          | PK `(session_id, account_id)`, `customer_id`, `opening_balance`, `available_balance` (never negative), `frozen`                                                                                                              | 001, 002  |
+| `events`            | PK `(session_id, seq)`, `type`, `ts`, `payload`, `response_status`, `response_body`, `processed_at`                                                                                                                          | 001       |
+| `holds`             | PK `(session_id, ref_seq)`, `account_id`, `receiver_account_id` (internal transfers), `amount`, `dhaka_hour`, `status` (`OPEN`/`RELEASED`/`CAPTURED`). Rows are never deleted; hour capacity is the row count.               | 002       |
+| `ledger_entries`    | PK `(session_id, seq, account_id)`, `kind` (`CREDIT`/`DEBIT`/`RESERVE`), signed `amount`. `available_balance` = `opening_balance` + sum of entries.                                                                          | 002       |
+| `schema_migrations` | `name`                                                                                                                                                                                                                       | runner    |
+
+Held amount of an account = sum of its `OPEN` holds.
+
+## 15. Development roadmap and implementation status
+
+Status as of 2026-12-10 is in the last column. Update it when work is done. Each milestone must be independently testable.
+
+| #   | Milestone                                                                                                 | Depends on      | Official source         | Key tests                                                                                       | Status                                                                                   |
+| --- | --------------------------------------------------------------------------------------------------------- | --------------- | ----------------------- | ----------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| M0  | Project scaffold, Vitest, Night 0 fixture copied to `fixtures/`                                           | none            | PS §14                  | Test runner works                                                                               | Done                                                                                     |
+| M1  | HTTP skeleton: `GET /health`; `POST /decide` with custom JSON parser; error reply builder                 | M0              | PS §5, §8.4             | `/health` 200; malformed and non-object bodies give `MALFORMED_JSON`                            | Done                                                                                     |
+| M2  | Deploy the skeleton to a public HTTPS host                                                                | M1              | PS §12, §13             | Health reachable from outside; cold start under 90 s                                            | Not started                                                                              |
+| M3  | Validation and 400 codes                                                                                  | M1              | PS §7, §8.4             | One test per 400 code; `null` is `MISSING_FIELD`; `memo` may be absent or null                  | Done                                                                                     |
+| M4  | Session store, `SESSION_START`, `UNKNOWN_SESSION`                                                         | M3              | PS §6, §7.7             | Isolation between sessions; ACK on start                                                        | Done                                                                                     |
+| M5  | Sequencer: ordering, gap timeout, `STALE_SEQ`, duplicates, `PAYLOAD_MISMATCH`                             | M4              | PS §6, §8.4             | Out-of-order pair; dropped event; late copy; duplicate gets identical stored response           | Partial: duplicates and `PAYLOAD_MISMATCH` only; no ordering, gap timeout or `STALE_SEQ` |
+| M6  | Ledger and pipeline steps 1 to 3 and 7 (money in, frozen, funds, apply and store)                         | M5              | PS §10.1, §10.2         | Credit, debit, insufficient funds, `balance_after`                                              | Done                                                                                     |
+| M7  | Hold, capacity and freeze (steps 5, 6), analyst verdicts, internal transfers                              | M6              | PS §10.2 to §10.5       | Capacity per Dhaka hour; verdict release and capture; frozen account declines                   | Partial: holds, capacity, freeze, internal transfers; no verdict effects                 |
+| M8  | Rule evaluator with a hand-written compiled ruleset (R-ATO-02, R-ATO-03)                                  | M6              | RL §1.2 to §1.4         | Operators, missing facts, strict types, empty `all` and `any`, priority and stop                | Not started: temporary no-match evaluator in place                                       |
+| M9  | Built-in facts and the first features (`f.mins_since_sim_swap`, `f.failed_logins_45m`, `f.out_count_10m`) | M8              | RL §1.5, §1.6           | Window edges, minutes rounded down, missing versus 0                                            | Done                                                                                     |
+| M10 | **Night 0 replay passes** (with hand-coded rules)                                                         | M5, M7, M8, M9  | PS §14, N0              | Section 12 harness                                                                              | Not started                                                                              |
+| M11 | Remaining features of RL §2                                                                               | M9              | RL §2                   | One test per feature                                                                            | Done                                                                                     |
+| M12 | `facts` echo in responses and `RULES_UPDATE` replacement                                                  | M10             | PS §8.2, RL §1          | Facts from enabled rules only; null for missing; update keeps history                           | Done, but live responses have no facts until the compiler exists                         |
+| M13 | Rule compiler (English to compiled rules), caching, failure behaviour                                     | M8, U14 decided | RL §1.1, §1.7, §1.8, §2 | Rewordings of the example rules compile to the same rules; numbers and quoted strings preserved | Not started: placeholder compiler                                                        |
+| M14 | Concurrency and load tests; timeouts under 8 s                                                            | M10, M13        | PS §3, §12              | About 30 simultaneous requests over several sessions                                            | Partial: single-night concurrency tests                                                  |
+| M15 | Persistence (only if agreed in 14.1)                                                                      | M5, M7          | PS §12                  | Restart recovery                                                                                | Done (14.1)                                                                              |
+| M16 | Submission: repo access, explanation video, form before 22:00                                             | M2              | PS §13                  | Submitted                                                                                       | Not started                                                                              |
+
+Dependency summary: M0 to M5 is the foundation. M6 and M7 give correct money. M8 to M10 give the first end-to-end proof on Night 0. M11 to M13 widen coverage to hidden nights. M14 to M16 are hardening and submission.
+
+Suggested priority order given the 22:00 lock: M1, M2 (deploy early), M5, M6, M7, M8, M9, M10, then M13 and M11, then M3 refinements, M14, M16. M15 is optional.
+
+### 15.1 What the code does today
+
+Layout: `src/modules/events/` (validation, dispatch), `src/modules/sessions/` (service, repository, ruleset and compiler seam), `src/modules/bank/` (pure pipeline, rule-evaluator interface, service, repository), `src/modules/features/` (features, built-ins, fact selection, history query), `src/modules/rules/` (compiled-rule types), `src/db/` (pool, transaction, migrations).
+
+- All event types are validated and answered. Money events run the Section 9 pipeline.
+- **Temporary no-match evaluator** (`bank/rule-evaluator.ts`): every eligible money-out gets the ruleset `default`, with `matched_rules` `[]` and `facts` `{}`. HOLD capacity and freeze are tested only with injected evaluators. The evaluator returns the aggregated outcome, so U1 belongs there.
+- **Placeholder compiler** (`sessions/ruleset.ts`): rule texts are not read; every well-formed ruleset is ACKed.
+- Events are processed in arrival order.
+- `ANALYST_VERDICT` is ACKed and recorded; holds stay `OPEN` and no payee is marked.
+- Events after `SESSION_END` are accepted (U9).
+- Duplicates compare the **whole** payload, including `received_at` and unlisted fields. This differs from the U3 working assumption.
+- Database tests run only when `TEST_DATABASE_URL` points to a disposable PostgreSQL database.
+
+### 15.2 Feature engine
+
+Implemented: all 49 feature keywords (`features/compute.ts`), all 8 built-in facts and the listed `event.<path>` fields (`features/builtins.ts`), and selection of the facts read by enabled rules (`features/facts.ts`).
+
+- History is the session's `events` rows with a lower `seq`, read from PostgreSQL inside the event's transaction. Facts are computed only at pipeline step 4. Missing values are `null`; names outside the table and `event.*` fields are left out of `facts`.
+- **Until the compiler exists, no rule reads any fact, so live responses carry `facts: {}`.** The evaluator receives `facts`; it should use `eventField()` for `event.*` keywords.
+- The compiler must produce an array of `{ id, when }` rules (`rules/compiled.ts`).
+- No sequencing yet: a lower `seq` that arrives after a money event is not in that event's history.
+
+Points the documents leave open:
+
+| Point                                                                            | What the code does                                    |
+| -------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| `f.dev_big_60m` lists cash-outs, but `MFS_CASHOUT` has no documented `device_id` | Unlisted fields are ignored, so cash-outs never count |
+| `f.cust_amt_60m` lists logins, which have no documented `amount`                 | Only transfers add to the sum                         |
+| U4 `confirmed_fraud` without a verdict                                           | `false` on transfers                                  |
+| U5 facts of rules skipped by a stop                                              | Included                                              |
+| U7 "current event counts if it qualifies"                                        | Counted type, value at the key, passes the filter     |
+| U13 FRAUD verdict on an unprocessed transfer                                     | Marks no payee                                        |
+
+Test results (2026-12-10): build, type check, lint and Prettier pass; 353 of 353 tests pass with a temporary PostgreSQL 17; without a database 328 pass and 25 are skipped.
+
+## 16. Important edge cases and common implementation mistakes
+
+Edge cases from the official documents:
+
+- Two events can have the same `seq` and different payloads (409), or the same payload (replay the stored response).
+- A duplicate after a `RULES_UPDATE` must return the **old** response, not a fresh evaluation.
+- A 400 event does not consume its `seq`. A 422 does.
+- A failed first `SESSION_START` leaves the night with no rules: events get the `default`.
+- A failed `RULES_UPDATE` keeps the previous ruleset.
+- `INTERNAL` transfer to an unknown `A-` account is `UNKNOWN_ACCOUNT`.
+- A HOLD that becomes APPROVE (capacity) debits the account and does not use capacity.
+- A HOLD reserves the amount, so the next event sees a lower available balance.
+- A FRAUD verdict marks the payee even if the transfer was approved or declined.
+- A verdict on a non-HOLD event, a resolved hold, an unprocessed or future `seq`, or a non-money event has no money effect.
+- Money-in credits a frozen account.
+- `amount` of `0`, negative or non-integer is `INVALID_FIELD`.
+- `avg_monthly_out` can be `0`: `txn.amount_pct_of_monthly_avg` uses `max(1, avg_monthly_out)`.
+- `counterparty.first_seen` key must be present even when `null`. A missing key is `MISSING_FIELD`.
+- An empty string is a present value. `null` is missing.
+- A feature whose key is absent on the current event is **missing**, not 0 (for example a card feature on a transfer).
+
+Common mistakes to avoid:
+
+1. Processing events in arrival order instead of `seq` order.
+2. Using `received_at` for anything.
+3. Computing a feature only from events after the rule was introduced. It must use the whole night's history.
+4. Computing only the features of rules evaluated so far. `facts` must carry every feature read by every enabled rule (see U5).
+5. Echoing `event.*` fields or disabled rules' facts in `facts`.
+6. Treating a missing fact as 0 or `false`, or letting `neq` and `not_in` match on a missing fact.
+7. Treating booleans as numbers (`true == 1`).
+8. Re-evaluating a duplicate instead of replaying the stored response.
+9. Letting a 400 consume the `seq`, or storing a 400 response.
+10. Using up hold capacity for a HOLD that was turned into APPROVE, or giving capacity back after an analyst verdict.
+11. Crediting the receiving account of an INTERNAL transfer at HOLD time instead of at LEGIT.
+12. Forgetting the 1.5× weight on legitimate payments in Taka saved: blocking more is not automatically better.
+13. Adding fraud checks of our own. The text decides.
+14. Putting event data (memos) into an LLM prompt.
+15. Sharing mutable state between sessions, or updating a night from two events at once.
+16. Window arithmetic: both ends of `[t − W, t]` are included; "minutes since" rounds down; use `ts`; day boundaries and `txn.hour` use the Dhaka clock (+06:00).
+17. Comparing rule `id` ties with a locale-aware sort. Use plain code-point order.
+18. Using Fastify's default JSON error body, or Zod's default messages, as API errors.
+19. Compiling slowly: compiling counts toward the 8-second limit.
+20. Waiting for a lost event longer than `gap_timeout_ms`.
+
+## 17. Instructions for AI coding assistants
+
+- Treat the PDFs in `docs/reference/` as the source of truth. When this file and a PDF disagree, the PDF wins. Fix this file.
+- Work on **one milestone at a time** from Section 15. Say which milestone you are doing before you start.
+- Do not invent fields, event types, operators, features, reason codes, rules or behaviours. If a thing is not in the PDFs or this file, it does not exist.
+- When something is undefined, do not guess silently. Find it in Section 18, put the assumption in a single clearly named place in the code, mark it with `// UNRESOLVED U#`, and mention it in your summary.
+- Keep official behaviour and architectural choices apart. Business rules go in pure, testable modules. Transport, storage and framework concerns stay outside them.
+- Write tests first or alongside. Every rule, operator, feature and pipeline step in this file has a test target.
+- Use the exact strings from the specification: event types, enum values, reason codes, error codes and keyword names are upper case or dotted exactly as written.
+- Never use `received_at`. Never add fraud logic that is not in the live ruleset.
+- Never put event data into an LLM prompt.
+- Do not change files in `docs/reference/` or the Night 0 fixture.
+- Prefer small diffs. Do not refactor unrelated code.
+- After each milestone: run the relevant tests, report the result honestly (including failures), and update the status column in Section 15.
+
+## 18. Unresolved questions and items needing verification
+
+Nobody should resolve these silently. Keep the working assumption isolated and labelled until the question is answered.
+
+| ID  | Question                                                                                                      | Where it matters                                 | Working assumption (if any)                                                                 |
+| --- | ------------------------------------------------------------------------------------------------------------- | ------------------------------------------------ | ------------------------------------------------------------------------------------------- |
+| U1  | How the final decision and `reason_codes` are formed when more than one rule matches                          | Rule evaluation (PS §8.2, §10.2 step 6; RL §1.2) | None official. Hint: "any matched DECLINE rule" suggests aggregation, possibly by severity. |
+| U2  | When the `gap_timeout_ms` timer starts                                                                        | Sequencer (PS §6.2, §7.7)                        | Start when the first event beyond the gap arrives. Unconfirmed.                             |
+| U3  | Whether `received_at` and unlisted extra fields are part of the compared payload for duplicates               | Idempotency (PS §6, §7.2, §8.4)                  | Compare documented fields only. Unconfirmed.                                                |
+| U4  | `counterparty.confirmed_fraud` for a payee with no verdict: `false` or missing                                | Facts (RL §1.5, §2)                              | `false` on transfers. Unconfirmed.                                                          |
+| U5  | Whether `facts` includes facts of enabled rules that were skipped because an earlier rule stopped             | `facts` (PS §8.2)                                | Literal reading: yes, all enabled rules. Unconfirmed.                                       |
+| U6  | Fixture lists seq 3 before seq 4 though `order` is `[4, 3]` and PS §14 says it lists deliveries in send order | Test harness (PS §14, N0)                        | Treat `waves[].order` as the true send order.                                               |
+| U7  | Exact meaning of "the current event also counts if it qualifies"                                              | Features (RL §1.6, §2)                           | Current event has the counted type, a value at the key, and passes the filter.              |
+| U8  | The Participant Guidelines (conduct rules, organizer GitHub account, submission form) are not available       | Submission (PS §13)                              | Obtain the document.                                                                        |
+| U9  | Behaviour after `SESSION_END` and how long to keep a night's state                                            | Sessions (PS §6)                                 | Keep stored responses for the 48-hour window.                                               |
+| U10 | Answer for a duplicate that arrives while the original is still being held back                               | Sequencer (PS §6)                                | Wait for the original's response and return it.                                             |
+| U11 | `balance_after` on step 2 and 3 declines                                                                      | Responses (PS §8.2, §10.2)                       | Unchanged available balance.                                                                |
+| U12 | Full list of validations behind "and so on" (enums of the customer block, number formats such as `100.0`)     | Validation (PS §8.4)                             | Validate documented enums and types.                                                        |
+| U13 | FRAUD verdict on a transfer that was never processed                                                          | Analyst verdicts (PS §10.4)                      | No effect.                                                                                  |
+| U14 | How rule text is compiled (LLM, parser, hybrid), which provider and key                                       | Rule compiler (PS §2, RL §1)                     | Architectural decision for the team, see 13.                                                |
+| U15 | Whether the hour for hold capacity is keyed by hour of day or by date and hour                                | Hold capacity (PS §10.3)                         | Same result for any night shorter than 24 hours.                                            |
+| V1  | Feature table in 7.2 and the event-field list in 7.4 were transcribed from RL §2                              | Features                                         | Re-check each definition against the PDF while implementing it.                             |
+
+---
+
+## AI WORKING AGREEMENT
+
+1. Read `docs/AI_CONTEXT.md` before modifying code.
+2. Follow the official specification over assumptions.
+3. Never invent API fields or business rules.
+4. Implement one milestone at a time.
+5. Run relevant tests before declaring work complete.
+6. Update `AI_CONTEXT.md` when architecture, implementation status or important decisions change.
+7. Flag ambiguities instead of guessing.
